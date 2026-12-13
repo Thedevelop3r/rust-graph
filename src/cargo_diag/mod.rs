@@ -1,0 +1,168 @@
+use std::path::Path;
+use std::process::Command;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagLevel {
+    Error,
+    Warning,
+    Note,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CargoRunKind {
+    Check,
+    Clippy,
+    Test,
+}
+
+impl CargoRunKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Check => "cargo check",
+            Self::Clippy => "cargo clippy",
+            Self::Test => "cargo test",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct CargoDiagnostic {
+    pub level: DiagLevel,
+    pub code: Option<String>,
+    pub message: String,
+    pub file_rel: Option<String>,
+    pub line: Option<usize>,
+    pub col: Option<usize>,
+    pub rendered: String,
+}
+
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct CargoRunResult {
+    pub diagnostics: Vec<CargoDiagnostic>,
+    pub raw_output: String,
+    pub success: bool,
+    pub command_label: String,
+}
+
+pub fn run_cargo_diagnostics(root: &Path, kind: CargoRunKind) -> CargoRunResult {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root);
+    match kind {
+        CargoRunKind::Check => {
+            cmd.args(["check", "--message-format=json"]);
+        }
+        CargoRunKind::Clippy => {
+            cmd.args(["clippy", "--message-format=json"]);
+        }
+        CargoRunKind::Test => {
+            cmd.args(["test", "--no-fail-fast", "--message-format=json"]);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(output) = cmd.output() else {
+        return CargoRunResult {
+            diagnostics: Vec::new(),
+            raw_output: format!("Failed to spawn `{}`", kind.label()),
+            success: false,
+            command_label: kind.label().to_owned(),
+        };
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut diagnostics = Vec::new();
+    let mut raw_lines = Vec::new();
+
+    for line in stdout.lines() {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            raw_lines.push(line.to_owned());
+            continue;
+        };
+        if val.get("reason").and_then(|r| r.as_str()) != Some("compiler-message") {
+            continue;
+        }
+        let Some(msg) = val.get("message") else {
+            continue;
+        };
+        let level = match msg.get("level").and_then(|l| l.as_str()) {
+            Some("error") => DiagLevel::Error,
+            Some("warning") => DiagLevel::Warning,
+            _ => DiagLevel::Note,
+        };
+        if level == DiagLevel::Note {
+            continue;
+        }
+        let text = msg
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let code = msg
+            .get("code")
+            .and_then(|c| c.get("code"))
+            .and_then(|c| c.as_str())
+            .map(ToOwned::to_owned);
+        let rendered = msg
+            .get("rendered")
+            .and_then(|r| r.as_str())
+            .unwrap_or("")
+            .to_owned();
+
+        let primary_span = msg
+            .get("spans")
+            .and_then(|s| s.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|sp| sp.get("is_primary").and_then(|b| b.as_bool()) == Some(true))
+                    .or_else(|| arr.first())
+            });
+
+        let file_rel = primary_span
+            .and_then(|sp| sp.get("file_name"))
+            .and_then(|f| f.as_str())
+            .map(|s| s.replace('\\', "/"));
+        let line_no = primary_span
+            .and_then(|sp| sp.get("line_start"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize);
+        let col_no = primary_span
+            .and_then(|sp| sp.get("column_start"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize);
+
+        if !rendered.is_empty() {
+            raw_lines.push(rendered.clone());
+        }
+
+        diagnostics.push(CargoDiagnostic {
+            level,
+            code,
+            message: text,
+            file_rel,
+            line: line_no,
+            col: col_no,
+            rendered,
+        });
+    }
+
+    if !stderr.trim().is_empty() {
+        raw_lines.push(stderr.into_owned());
+    }
+
+    CargoRunResult {
+        diagnostics,
+        raw_output: raw_lines.join("\n"),
+        success: output.status.success(),
+        command_label: kind.label().to_owned(),
+    }
+}
