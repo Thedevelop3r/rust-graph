@@ -1,0 +1,565 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{
+    Expr, ExprBinary, ExprCall, ExprMethodCall, ImplItem, ItemConst, ItemEnum, ItemFn, ItemImpl,
+    ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemType, ItemUse, Type, UseTree,
+    Visibility,
+};
+
+use super::{ParsedFile, ParsedSymbol, SymbolKind, TraitImplInfo};
+
+fn is_public(vis: &Visibility) -> bool {
+    !matches!(vis, Visibility::Inherited)
+}
+
+fn flatten_use_tree(prefix: &str, tree: &UseTree, out: &mut Vec<String>) {
+    match tree {
+        UseTree::Path(p) => {
+            let seg = p.ident.to_string();
+            let next = if prefix.is_empty() {
+                seg
+            } else {
+                format!("{prefix}::{seg}")
+            };
+            flatten_use_tree(&next, &p.tree, out);
+        }
+        UseTree::Name(n) => {
+            let seg = n.ident.to_string();
+            let full = if prefix.is_empty() {
+                seg
+            } else {
+                format!("{prefix}::{seg}")
+            };
+            out.push(full);
+        }
+        UseTree::Rename(r) => {
+            let seg = r.ident.to_string();
+            let full = if prefix.is_empty() {
+                seg
+            } else {
+                format!("{prefix}::{seg}")
+            };
+            out.push(full);
+        }
+        UseTree::Glob(_) => {
+            if !prefix.is_empty() {
+                out.push(format!("{prefix}::*"));
+            }
+        }
+        UseTree::Group(g) => {
+            for item in &g.items {
+                flatten_use_tree(prefix, item, out);
+            }
+        }
+    }
+}
+
+fn type_short_name(ty: &Type) -> String {
+    match ty {
+        Type::Path(tp) => tp
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_else(|| "Unknown".to_owned()),
+        Type::Reference(r) => type_short_name(&r.elem),
+        _ => "Type".to_owned(),
+    }
+}
+
+struct BodyAnalyzer {
+    calls: HashSet<String>,
+    complexity: usize,
+    unsafe_count: usize,
+}
+
+impl BodyAnalyzer {
+    fn new() -> Self {
+        Self {
+            calls: HashSet::new(),
+            complexity: 0,
+            unsafe_count: 0,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for BodyAnalyzer {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match expr {
+            Expr::If(_) | Expr::While(_) | Expr::ForLoop(_) | Expr::Loop(_) => {
+                self.complexity += 1;
+            }
+            Expr::Match(m) => {
+                self.complexity += m.arms.len().saturating_sub(1);
+            }
+            Expr::Try(_) => {
+                self.complexity += 1;
+            }
+            Expr::Unsafe(_) => {
+                self.unsafe_count += 1;
+            }
+            Expr::Binary(ExprBinary { op, .. }) => {
+                if matches!(op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+                    self.complexity += 1;
+                }
+            }
+            Expr::Call(ExprCall { func, .. }) => {
+                if let Expr::Path(ep) = func.as_ref() {
+                    if let Some(last) = ep.path.segments.last() {
+                        self.calls.insert(last.ident.to_string());
+                    }
+                }
+            }
+            Expr::MethodCall(ExprMethodCall { method, .. }) => {
+                self.calls.insert(method.to_string());
+            }
+            _ => {}
+        }
+        visit::visit_expr(self, expr);
+    }
+}
+
+struct FileVisitor<'a> {
+    path: &'a Path,
+    rel_path: &'a str,
+    mod_decls: Vec<String>,
+    use_paths: Vec<String>,
+    symbols: Vec<ParsedSymbol>,
+    trait_impls: Vec<TraitImplInfo>,
+    complexity: usize,
+    unsafe_count: usize,
+}
+
+impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
+    fn visit_item_mod(&mut self, item: &'ast ItemMod) {
+        self.mod_decls.push(item.ident.to_string());
+        visit::visit_item_mod(self, item);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        flatten_use_tree("", &item.tree, &mut self.use_paths);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        let mut body = BodyAnalyzer::new();
+        body.visit_block(&item.block);
+        let fn_unsafe = item.sig.unsafety.is_some();
+        if fn_unsafe {
+            self.unsafe_count += 1;
+        }
+        self.unsafe_count += body.unsafe_count;
+        self.complexity += 1 + body.complexity;
+
+        let name = item.sig.ident.to_string();
+        let async_prefix = if item.sig.asyncness.is_some() {
+            "async "
+        } else {
+            ""
+        };
+        let unsafe_prefix = if fn_unsafe { "unsafe " } else { "" };
+        let sig = format!("{unsafe_prefix}{async_prefix}fn {name}(...)");
+
+        self.symbols.push(ParsedSymbol {
+            name,
+            kind: SymbolKind::Function,
+            line: item.sig.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: sig,
+            is_unsafe: fn_unsafe || body.unsafe_count > 0,
+            calls: body.calls.into_iter().collect(),
+        });
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+        let name = item.ident.to_string();
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::Struct,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("struct {name}"),
+            is_unsafe: false,
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast ItemEnum) {
+        let name = item.ident.to_string();
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::Enum,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("enum {name}"),
+            is_unsafe: false,
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
+        let name = item.ident.to_string();
+        if item.unsafety.is_some() {
+            self.unsafe_count += 1;
+        }
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::Trait,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("trait {name}"),
+            is_unsafe: item.unsafety.is_some(),
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        let target = type_short_name(&item.self_ty);
+        if item.unsafety.is_some() {
+            self.unsafe_count += 1;
+        }
+        let mut method_names = Vec::new();
+        for impl_item in &item.items {
+            if let ImplItem::Fn(method) = impl_item {
+                let mut body = BodyAnalyzer::new();
+                body.visit_block(&method.block);
+                let fn_unsafe = method.sig.unsafety.is_some();
+                if fn_unsafe {
+                    self.unsafe_count += 1;
+                }
+                self.unsafe_count += body.unsafe_count;
+                self.complexity += 1 + body.complexity;
+
+                let mname = method.sig.ident.to_string();
+                method_names.push(mname.clone());
+                self.symbols.push(ParsedSymbol {
+                    name: format!("{target}::{mname}"),
+                    kind: SymbolKind::Function,
+                    line: method.sig.ident.span().start().line,
+                    is_pub: is_public(&method.vis),
+                    signature: format!("fn {target}::{mname}(...)"),
+                    is_unsafe: fn_unsafe || body.unsafe_count > 0,
+                    calls: body.calls.into_iter().collect(),
+                });
+            }
+        }
+
+        if let Some((_, trait_path, _)) = &item.trait_ {
+            let trait_name = trait_path
+                .segments
+                .last()
+                .map(|s| s.ident.to_string())
+                .unwrap_or_else(|| "Trait".to_owned());
+            self.trait_impls.push(TraitImplInfo {
+                trait_name: trait_name.clone(),
+                target_type: target.clone(),
+                file_path: self.path.to_path_buf(),
+                rel_path: self.rel_path.to_owned(),
+                line: item.span().start().line,
+                methods: method_names,
+            });
+            self.symbols.push(ParsedSymbol {
+                name: format!("impl {trait_name} for {target}"),
+                kind: SymbolKind::Impl,
+                line: item.span().start().line,
+                is_pub: true,
+                signature: format!("impl {trait_name} for {target}"),
+                is_unsafe: item.unsafety.is_some(),
+                calls: Vec::new(),
+            });
+        } else {
+            self.symbols.push(ParsedSymbol {
+                name: format!("impl {target}"),
+                kind: SymbolKind::Impl,
+                line: item.span().start().line,
+                is_pub: true,
+                signature: format!("impl {target}"),
+                is_unsafe: item.unsafety.is_some(),
+                calls: Vec::new(),
+            });
+        }
+    }
+
+    fn visit_item_const(&mut self, item: &'ast ItemConst) {
+        let name = item.ident.to_string();
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::Const,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("const {name}"),
+            is_unsafe: false,
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_static(&mut self, item: &'ast ItemStatic) {
+        let name = item.ident.to_string();
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::Static,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("static {name}"),
+            is_unsafe: false,
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_type(&mut self, item: &'ast ItemType) {
+        let name = item.ident.to_string();
+        self.symbols.push(ParsedSymbol {
+            name: name.clone(),
+            kind: SymbolKind::TypeAlias,
+            line: item.ident.span().start().line,
+            is_pub: is_public(&item.vis),
+            signature: format!("type {name}"),
+            is_unsafe: false,
+            calls: Vec::new(),
+        });
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast ItemMacro) {
+        if let Some(ident) = &item.ident {
+            let name = ident.to_string();
+            self.symbols.push(ParsedSymbol {
+                name: name.clone(),
+                kind: SymbolKind::Macro,
+                line: ident.span().start().line,
+                is_pub: true,
+                signature: format!("macro_rules! {name}"),
+                is_unsafe: false,
+                calls: Vec::new(),
+            });
+        }
+    }
+}
+
+pub fn parse_rust_source(
+    path: &Path,
+    rel_path: String,
+    crate_name: String,
+    module_path: String,
+    is_entry: bool,
+    source: &str,
+) -> ParsedFile {
+    let loc = source.lines().count();
+
+    match syn::parse_file(source) {
+        Ok(ast) => {
+            let mut visitor = FileVisitor {
+                path,
+                rel_path: &rel_path,
+                mod_decls: Vec::new(),
+                use_paths: Vec::new(),
+                symbols: Vec::new(),
+                trait_impls: Vec::new(),
+                complexity: 1,
+                unsafe_count: 0,
+            };
+            visitor.visit_file(&ast);
+            let FileVisitor {
+                mod_decls,
+                use_paths,
+                symbols,
+                trait_impls,
+                complexity,
+                unsafe_count,
+                ..
+            } = visitor;
+
+            ParsedFile {
+                path: path.to_path_buf(),
+                rel_path,
+                crate_name,
+                module_path,
+                is_entry,
+                loc,
+                complexity,
+                unsafe_count,
+                mod_decls,
+                use_paths,
+                symbols,
+                trait_impls,
+                parse_error: None,
+            }
+        }
+        Err(err) => fallback_scan(
+            path,
+            rel_path,
+            crate_name,
+            module_path,
+            is_entry,
+            source,
+            format!("Syntax error: {err}"),
+        ),
+    }
+}
+
+fn fallback_scan(
+    path: &Path,
+    rel_path: String,
+    crate_name: String,
+    module_path: String,
+    is_entry: bool,
+    source: &str,
+    parse_error: String,
+) -> ParsedFile {
+    let mut mod_decls = Vec::new();
+    let mut use_paths = Vec::new();
+    let mut symbols = Vec::new();
+    let mut unsafe_count = 0usize;
+
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.contains("unsafe ") || line.contains("unsafe{") {
+            unsafe_count += 1;
+        }
+        let is_pub = line.starts_with("pub ");
+        let stripped = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub(super) "))
+            .or_else(|| line.strip_prefix("pub "))
+            .unwrap_or(line);
+
+        if let Some(rest) = stripped.strip_prefix("mod ") {
+            if let Some(name) = rest.split([';', '{', ' ']).next() {
+                if !name.is_empty() {
+                    mod_decls.push(name.to_owned());
+                }
+            }
+        } else if let Some(rest) = stripped.strip_prefix("use ") {
+            let cleaned = rest.trim_end_matches(';').trim();
+            if !cleaned.is_empty() {
+                use_paths.push(cleaned.to_owned());
+            }
+        } else if let Some(rest) = stripped
+            .strip_prefix("async fn ")
+            .or_else(|| stripped.strip_prefix("unsafe fn "))
+            .or_else(|| stripped.strip_prefix("fn "))
+        {
+            if let Some(name) = rest.split(['(', '<', ' ']).next() {
+                if !name.is_empty() {
+                    symbols.push(ParsedSymbol {
+                        name: name.to_owned(),
+                        kind: SymbolKind::Function,
+                        line: line_no,
+                        is_pub,
+                        signature: format!("fn {name}(...)"),
+                        is_unsafe: stripped.starts_with("unsafe "),
+                        calls: Vec::new(),
+                    });
+                }
+            }
+        } else if let Some(rest) = stripped.strip_prefix("struct ") {
+            if let Some(name) = rest.split(['{', '(', '<', ';', ' ']).next() {
+                if !name.is_empty() {
+                    symbols.push(ParsedSymbol {
+                        name: name.to_owned(),
+                        kind: SymbolKind::Struct,
+                        line: line_no,
+                        is_pub,
+                        signature: format!("struct {name}"),
+                        is_unsafe: false,
+                        calls: Vec::new(),
+                    });
+                }
+            }
+        } else if let Some(rest) = stripped.strip_prefix("trait ") {
+            if let Some(name) = rest.split(['{', '<', ':', ' ']).next() {
+                if !name.is_empty() {
+                    symbols.push(ParsedSymbol {
+                        name: name.to_owned(),
+                        kind: SymbolKind::Trait,
+                        line: line_no,
+                        is_pub,
+                        signature: format!("trait {name}"),
+                        is_unsafe: false,
+                        calls: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    ParsedFile {
+        path: path.to_path_buf(),
+        rel_path,
+        crate_name,
+        module_path,
+        is_entry,
+        loc: source.lines().count(),
+        complexity: 1,
+        unsafe_count,
+        mod_decls,
+        use_paths,
+        symbols,
+        trait_impls: Vec::new(),
+        parse_error: Some(parse_error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rust_symbols_unsafe_and_trait_impls() {
+        let src = r#"
+            mod helper;
+            use crate::graph::builder;
+
+            pub trait Node {
+                fn id(&self) -> usize;
+            }
+
+            pub struct FileNode;
+
+            impl Node for FileNode {
+                fn id(&self) -> usize { 1 }
+            }
+
+            pub fn run() {
+                unsafe { std::ptr::null::<u8>(); }
+                helper_call();
+            }
+        "#;
+        let parsed = parse_rust_source(
+            Path::new("src/main.rs"),
+            "src/main.rs".into(),
+            "demo".into(),
+            "crate".into(),
+            true,
+            src,
+        );
+        assert!(parsed.parse_error.is_none());
+        assert_eq!(parsed.mod_decls, vec!["helper"]);
+        assert_eq!(parsed.unsafe_count, 1);
+        assert_eq!(parsed.trait_impls.len(), 1);
+        assert_eq!(parsed.trait_impls[0].trait_name, "Node");
+        assert_eq!(parsed.trait_impls[0].target_type, "FileNode");
+        assert!(parsed.symbols.iter().any(|s| s.name == "run"));
+    }
+
+    #[test]
+    fn recovers_gracefully_on_syntax_error() {
+        let broken = "pub fn broken_fn( { let x = ; \n pub struct StillFound { ";
+        let parsed = parse_rust_source(
+            Path::new("src/bad.rs"),
+            "src/bad.rs".into(),
+            "demo".into(),
+            "crate::bad".into(),
+            false,
+            broken,
+        );
+        assert!(parsed.parse_error.is_some());
+        assert!(parsed.symbols.iter().any(|s| s.name == "broken_fn"));
+        assert!(parsed.symbols.iter().any(|s| s.name == "StillFound"));
+    }
+}
