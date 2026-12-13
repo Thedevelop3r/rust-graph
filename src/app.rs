@@ -12,8 +12,8 @@ use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState}
 use crate::export::{ExportOptions, export_diagram_to_file};
 use crate::git::{
     FileDiffStats, compute_diff_rows, current_branch, is_git_repo, list_branches,
-    load_file_at_commit, load_file_blame, load_file_history, load_git_heatmap,
-    load_git_heatmap_against,
+    load_commit_changed_files, load_commit_patch, load_file_at_commit, load_file_blame,
+    load_file_history, load_git_heatmap, load_git_heatmap_against, load_repo_history,
 };
 use crate::graph::analysis::{compute_audit, compute_blast_radius};
 use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
@@ -23,8 +23,10 @@ use crate::theme::{ThemePalette, apply_fonts, apply_theme};
 use crate::ui::code_editor::{
     EditorAction, EditorTab, format_file_with_rustfmt, show_code_editor,
 };
-use crate::ui::crates_view::{CratesViewState, show_crates_view};
-use crate::ui::git_history_view::{GitHistoryAction, GitHistoryState, show_git_history_view};
+use crate::ui::crates_view::{CratesAction, CratesViewState, show_crates_view};
+use crate::ui::git_history_view::{
+    GitHistoryAction, GitHistoryScope, GitHistoryState, show_git_history_view,
+};
 use crate::ui::graph_canvas::{
     CanvasAction, CanvasCamera, GraphOverlayState, NodeContextMenu, show_graph_canvas,
 };
@@ -279,7 +281,11 @@ impl RustGraphApp {
                     }
 
                     self.workspace_state = ws_state;
-                    self.git_history.is_git_repo = job.is_git;
+                    self.git_history = GitHistoryState {
+                        is_git_repo: job.is_git,
+                        ..GitHistoryState::default()
+                    };
+                    self.crates_state.selected_crate = None;
                     self.git_branch = job.git_branch;
                     self.git_branches = job.git_branches;
                     self.heatmap_base_ref = None;
@@ -373,27 +379,42 @@ impl RustGraphApp {
         self.active_tab = MainTab::Code;
     }
 
+    fn open_repo_git_history(&mut self) {
+        let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        self.git_history.is_git_repo = is_git_repo(&root);
+        self.git_history.scope = GitHistoryScope::RepoLog;
+        self.git_history.commits = load_repo_history(&root, 80);
+        self.git_history.selected_idx = 0;
+        self.git_history.confirm_restore = false;
+        self.git_history.loaded_once = true;
+        self.load_git_diff_for_selected();
+    }
+
     fn open_git_history_for(&mut self, rel_path: String) {
         let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
             return;
         };
         self.git_history.is_git_repo = is_git_repo(&root);
+        self.git_history.scope = GitHistoryScope::SingleFile;
         self.git_history.file_rel = Some(rel_path.clone());
-        self.git_history.commits = load_file_history(&root, &rel_path, 60);
+        self.git_history.commits = load_file_history(&root, &rel_path, 80);
         self.git_history.selected_idx = 0;
         self.git_history.confirm_restore = false;
+        self.git_history.loaded_once = true;
         self.load_git_diff_for_selected();
         self.active_tab = MainTab::GitHistory;
     }
 
     fn load_git_diff_for_selected(&mut self) {
-        let (Some(root), Some(rel)) = (
-            self.graph.as_ref().map(|g| g.root.clone()),
-            self.git_history.file_rel.clone(),
-        ) else {
+        let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
             return;
         };
         if self.git_history.commits.is_empty() {
+            self.git_history.diff_rows.clear();
+            self.git_history.changed_files.clear();
+            self.git_history.commit_patch.clear();
             return;
         }
         let idx = self
@@ -401,16 +422,63 @@ impl RustGraphApp {
             .selected_idx
             .min(self.git_history.commits.len() - 1);
         let cur_oid = self.git_history.commits[idx].oid.clone();
-        let new_content = load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
-        let old_content = if idx + 1 < self.git_history.commits.len() {
-            let prev_oid = &self.git_history.commits[idx + 1].oid;
-            load_file_at_commit(&root, prev_oid, &rel).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
-        self.git_history.old_content = old_content;
-        self.git_history.new_content = new_content;
+
+        match self.git_history.scope {
+            GitHistoryScope::RepoLog => {
+                self.git_history.changed_files = load_commit_changed_files(&root, &cur_oid);
+                self.git_history.commit_patch = load_commit_patch(&root, &cur_oid);
+                let target_file = self
+                    .git_history
+                    .selected_commit_file
+                    .as_ref()
+                    .filter(|f| {
+                        self.git_history
+                            .changed_files
+                            .iter()
+                            .any(|cf| &cf.path == *f)
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        self.git_history
+                            .changed_files
+                            .iter()
+                            .find(|cf| cf.path.ends_with(".rs"))
+                            .or_else(|| self.git_history.changed_files.first())
+                            .map(|cf| cf.path.clone())
+                    });
+                self.git_history.selected_commit_file = target_file.clone();
+                if let Some(rel) = target_file {
+                    let parent_spec = format!("{cur_oid}~1");
+                    let new_content =
+                        load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
+                    let old_content =
+                        load_file_at_commit(&root, &parent_spec, &rel).unwrap_or_default();
+                    self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
+                    self.git_history.old_content = old_content;
+                    self.git_history.new_content = new_content;
+                } else {
+                    self.git_history.diff_rows.clear();
+                    self.git_history.old_content.clear();
+                    self.git_history.new_content.clear();
+                }
+            }
+            GitHistoryScope::SingleFile => {
+                let Some(rel) = self.git_history.file_rel.clone() else {
+                    return;
+                };
+                let new_content = load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
+                let old_content = if idx + 1 < self.git_history.commits.len() {
+                    let prev_oid = &self.git_history.commits[idx + 1].oid;
+                    load_file_at_commit(&root, prev_oid, &rel).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
+                self.git_history.old_content = old_content;
+                self.git_history.new_content = new_content;
+                self.git_history.commit_patch.clear();
+            }
+        }
     }
 
     fn launch_ide_by_id(&mut self, ide_id: &str, path: &Path, line: usize) {
@@ -532,6 +600,9 @@ impl RustGraphApp {
                                 });
                                 if ui.add(btn).clicked() {
                                     self.active_tab = tab;
+                                    if tab == MainTab::GitHistory && !self.git_history.loaded_once {
+                                        self.open_repo_git_history();
+                                    }
                                 }
                             }
                         }
@@ -1205,7 +1276,9 @@ impl eframe::App for RustGraphApp {
         }
 
         if !self.show_hub && self.graph.is_some() {
-            self.show_left_sidebar(ctx);
+            if self.active_tab != MainTab::Crates {
+                self.show_left_sidebar(ctx);
+            }
             self.show_right_inspector(ctx);
         }
 
@@ -1387,6 +1460,9 @@ impl eframe::App for RustGraphApp {
                         }
                     }
                     MainTab::GitHistory => {
+                        if !self.git_history.loaded_once {
+                            self.open_repo_git_history();
+                        }
                         let act = show_git_history_view(
                             ui,
                             &mut self.git_history,
@@ -1395,8 +1471,50 @@ impl eframe::App for RustGraphApp {
                         );
                         if let Some(a) = act {
                             match a {
+                                GitHistoryAction::SwitchScope(scope) => match scope {
+                                    GitHistoryScope::RepoLog => self.open_repo_git_history(),
+                                    GitHistoryScope::SingleFile => {
+                                        let rel = self
+                                            .git_history
+                                            .file_rel
+                                            .clone()
+                                            .or_else(|| {
+                                                self.git_history.selected_commit_file.clone()
+                                            })
+                                            .or_else(|| {
+                                                self.selected_node.and_then(|nid| {
+                                                    self.graph
+                                                        .as_ref()
+                                                        .and_then(|g| g.node_by_id(nid))
+                                                        .map(|n| n.rel_path.clone())
+                                                })
+                                            })
+                                            .or_else(|| {
+                                                self.graph
+                                                    .as_ref()
+                                                    .and_then(|g| g.nodes.first())
+                                                    .map(|n| n.rel_path.clone())
+                                            });
+                                        if let Some(r) = rel {
+                                            self.open_git_history_for(r);
+                                        }
+                                    }
+                                },
                                 GitHistoryAction::SelectCommit => {
                                     self.load_git_diff_for_selected();
+                                }
+                                GitHistoryAction::SelectCommitFile(path) => {
+                                    self.git_history.selected_commit_file = Some(path);
+                                    self.load_git_diff_for_selected();
+                                }
+                                GitHistoryAction::InspectFileHistory(rel) => {
+                                    self.open_git_history_for(rel);
+                                }
+                                GitHistoryAction::OpenInEditor(rel) => {
+                                    if let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
+                                    {
+                                        self.open_file_in_editor(&root.join(rel), 1);
+                                    }
                                 }
                                 GitHistoryAction::RestoreSelectedCommit => {
                                     if let (Some(root), Some(rel)) = (
@@ -1406,7 +1524,9 @@ impl eframe::App for RustGraphApp {
                                         let dest = root.join(&rel);
                                         match fs::write(&dest, &self.git_history.new_content) {
                                             Ok(()) => {
-                                                self.show_toast(format!("Restored {rel} from commit"));
+                                                self.show_toast(format!(
+                                                    "Restored {rel} from commit"
+                                                ));
                                             }
                                             Err(e) => {
                                                 self.show_toast(format!("Restore failed: {e}"));
@@ -1416,12 +1536,23 @@ impl eframe::App for RustGraphApp {
                                 }
                                 GitHistoryAction::CopyCommitHash(oid) => {
                                     ctx.copy_text(oid.clone());
-                                    self.show_toast(format!("Copied commit hash {}", &oid[..7.min(oid.len())]));
+                                    self.show_toast(format!(
+                                        "Copied commit hash {}",
+                                        &oid[..7.min(oid.len())]
+                                    ));
                                 }
                                 GitHistoryAction::OpenCurrentInIde => {
+                                    let target_rel = match self.git_history.scope {
+                                        GitHistoryScope::SingleFile => {
+                                            self.git_history.file_rel.clone()
+                                        }
+                                        GitHistoryScope::RepoLog => {
+                                            self.git_history.selected_commit_file.clone()
+                                        }
+                                    };
                                     if let (Some(root), Some(rel), Some(ide)) = (
                                         self.graph.as_ref().map(|g| g.root.clone()),
-                                        self.git_history.file_rel.clone(),
+                                        target_rel,
                                         self.settings.default_ide().cloned(),
                                     ) {
                                         self.launch_ide_by_id(&ide.id, &root.join(rel), 1);
@@ -1431,8 +1562,35 @@ impl eframe::App for RustGraphApp {
                         }
                     }
                     MainTab::Crates => {
-                        if let Some(g) = &self.graph {
-                            show_crates_view(ui, g, &mut self.crates_state, &self.palette);
+                        let crates_act = self.graph.as_ref().and_then(|g| {
+                            show_crates_view(ui, g, &mut self.crates_state, &self.palette)
+                        });
+                        if let Some(act) = crates_act {
+                            match act {
+                                CratesAction::OpenManifestInEditor(p) => {
+                                    self.open_file_in_editor(&p, 1);
+                                }
+                                CratesAction::OpenManifestInIde(p) => {
+                                    if let Some(ide) = self.settings.default_ide().cloned() {
+                                        self.launch_ide_by_id(&ide.id, &p, 1);
+                                    }
+                                }
+                                CratesAction::JumpToCrateOnGraph(crate_name) => {
+                                    self.active_tab = MainTab::Graph;
+                                    if let Some(g) = &self.graph
+                                        && let Some(node) =
+                                            g.nodes.iter().find(|n| n.crate_name == crate_name)
+                                    {
+                                        self.selected_node = Some(node.id);
+                                        let card_w = self.settings.node_density.card_width();
+                                        self.camera.fly_to(
+                                            self.last_canvas_rect,
+                                            node.pos + egui::vec2(card_w * 0.5, 65.0),
+                                            1.0,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                     MainTab::Symbols => {

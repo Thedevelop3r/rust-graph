@@ -207,6 +207,76 @@ pub fn load_git_heatmap(root: &Path) -> HashMap<String, FileDiffStats> {
     map
 }
 
+#[derive(Debug, Clone)]
+pub struct CommitFileChange {
+    pub path: String,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+pub fn load_repo_history(root: &Path, max_count: usize) -> Vec<GitCommit> {
+    if !is_git_repo(root) {
+        return Vec::new();
+    }
+    let count_arg = format!("-n{}", max_count.clamp(1, 200));
+    let Some(out) = git_cmd(
+        root,
+        &[
+            "log",
+            &count_arg,
+            "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ar",
+        ],
+    ) else {
+        return Vec::new();
+    };
+
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\x1f');
+            let oid = parts.next()?.to_owned();
+            let short_oid = parts.next()?.to_owned();
+            let message = parts.next()?.to_owned();
+            let author = parts.next()?.to_owned();
+            let relative_time = parts.next()?.to_owned();
+            Some(GitCommit {
+                oid,
+                short_oid,
+                message,
+                author,
+                relative_time,
+            })
+        })
+        .collect()
+}
+
+pub fn load_commit_changed_files(root: &Path, oid: &str) -> Vec<CommitFileChange> {
+    let Some(out) = git_cmd(root, &["show", "--numstat", "--pretty=format:", oid]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 3 {
+                let added = parts[0].parse::<usize>().unwrap_or(0);
+                let deleted = parts[1].parse::<usize>().unwrap_or(0);
+                let path = parts[2].trim().replace('\\', "/");
+                if !path.is_empty() {
+                    return Some(CommitFileChange {
+                        path,
+                        added,
+                        deleted,
+                    });
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+pub fn load_commit_patch(root: &Path, oid: &str) -> String {
+    git_cmd(root, &["show", "--stat", "--patch", "--no-color", oid]).unwrap_or_default()
+}
+
 pub fn load_file_history(root: &Path, rel_path: &str, max_count: usize) -> Vec<GitCommit> {
     if !is_git_repo(root) {
         return Vec::new();

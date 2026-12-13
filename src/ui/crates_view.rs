@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use egui::{
     Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Pos2, Rect, RichText, Sense, Stroke,
@@ -14,6 +15,7 @@ pub struct CratesViewState {
     pub show_workspace: bool,
     pub show_direct: bool,
     pub show_dev: bool,
+    pub search_query: String,
     pub selected_crate: Option<String>,
 }
 
@@ -23,9 +25,16 @@ impl Default for CratesViewState {
             show_workspace: true,
             show_direct: true,
             show_dev: true,
+            search_query: String::new(),
             selected_crate: None,
         }
     }
+}
+
+pub enum CratesAction {
+    OpenManifestInEditor(PathBuf),
+    OpenManifestInIde(PathBuf),
+    JumpToCrateOnGraph(String),
 }
 
 pub fn show_crates_view(
@@ -33,28 +42,65 @@ pub fn show_crates_view(
     graph: &ProjectGraph,
     state: &mut CratesViewState,
     palette: &ThemePalette,
-) {
+) -> Option<CratesAction> {
+    let mut action = None;
+
     if state.selected_crate.is_none() {
         state.selected_crate = graph.crates.first().map(|c| c.name.clone());
     }
 
-    let left_w = 240.0;
-    let right_w = 300.0;
-    let center_w = (ui.available_width() - left_w - right_w - 24.0).max(300.0);
-    let body_h = ui.available_height().max(240.0);
+    // Aggregate per-crate file/LOC/symbol counts from parsed graph nodes
+    let mut crate_stats: HashMap<&str, (usize, usize, usize)> = HashMap::new();
+    for node in &graph.nodes {
+        let entry = crate_stats.entry(node.crate_name.as_str()).or_insert((0, 0, 0));
+        entry.0 += 1;
+        entry.1 += node.loc;
+        entry.2 += node.symbols.len();
+    }
+
+    // Map external crate name -> (DepKind, features) from workspace members
+    let mut dep_meta: HashMap<&str, (DepKind, Vec<String>)> = HashMap::new();
+    for k in graph.crates.iter().filter(|c| c.is_workspace_member) {
+        for d in &k.dependencies {
+            dep_meta
+                .entry(d.name.as_str())
+                .or_insert_with(|| (d.kind, d.features.clone()));
+        }
+    }
+
+    let q = state.search_query.to_lowercase();
+    let left_w = 250.0;
+    let right_w = 320.0;
+    let center_w = (ui.available_width() - left_w - right_w - 24.0).max(320.0);
+    let body_h = ui.available_height().max(260.0);
 
     ui.horizontal_top(|ui| {
-        // Left sidebar: Filters & Crate list
+        // Left sidebar: Search, Filters & Crate list
         ui.allocate_ui(egui::vec2(left_w, body_h), |ui| {
+            let ws_count = graph.crates.iter().filter(|c| c.is_workspace_member).count();
+            let ext_count = graph.crates.len().saturating_sub(ws_count);
+
             ui.label(
-                RichText::new("CRATE FILTERS")
+                RichText::new("CRATES & DEPENDENCIES")
                     .size(11.0)
                     .strong()
                     .color(palette.text_muted),
             );
-            ui.checkbox(&mut state.show_workspace, "Workspace Crates");
-            ui.checkbox(&mut state.show_direct, "Direct Dependencies");
-            ui.checkbox(&mut state.show_dev, "Dev / Build Deps");
+            ui.label(
+                RichText::new(format!("{ws_count} workspace • {ext_count} external"))
+                    .small()
+                    .color(palette.text_secondary),
+            );
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.search_query)
+                    .hint_text("Filter crates...")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.checkbox(&mut state.show_workspace, format!("Workspace Crates ({ws_count})"));
+            ui.checkbox(&mut state.show_direct, format!("Direct Dependencies ({ext_count})"));
+            ui.checkbox(&mut state.show_dev, "Include Dev / Build Deps");
             ui.separator();
 
             egui::ScrollArea::vertical()
@@ -67,6 +113,9 @@ pub fn show_crates_view(
                         if !k.is_workspace_member && !state.show_direct {
                             continue;
                         }
+                        if !q.is_empty() && !k.name.to_lowercase().contains(&q) {
+                            continue;
+                        }
                         let sel = state.selected_crate.as_deref() == Some(k.name.as_str());
                         let badge_col = if k.is_workspace_member {
                             palette.entry_color
@@ -76,7 +125,12 @@ pub fn show_crates_view(
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("●").color(badge_col));
                             if ui
-                                .selectable_label(sel, format!("{}  v{}", k.name, k.version))
+                                .selectable_label(
+                                    sel,
+                                    RichText::new(format!("{}  {}", k.name, k.version))
+                                        .monospace()
+                                        .size(12.0),
+                                )
                                 .clicked()
                             {
                                 state.selected_crate = Some(k.name.clone());
@@ -88,7 +142,7 @@ pub fn show_crates_view(
 
         ui.separator();
 
-        // Center: Visual Layered Crate Dependency Graph with Directional Arrows
+        // Center: Layered Visual Crate Dependency Graph with Directional Arrows
         ui.allocate_ui(egui::vec2(center_w, body_h), |ui| {
             egui::ScrollArea::both()
                 .id_salt("crates_canvas_scroll")
@@ -98,6 +152,7 @@ pub fn show_crates_view(
                             .crates
                             .iter()
                             .filter(|c| c.is_workspace_member)
+                            .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
                             .collect()
                     } else {
                         Vec::new()
@@ -107,39 +162,71 @@ pub fn show_crates_view(
                             .crates
                             .iter()
                             .filter(|c| !c.is_workspace_member)
+                            .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
+                            .filter(|c| {
+                                if state.show_dev {
+                                    true
+                                } else {
+                                    dep_meta
+                                        .get(c.name.as_str())
+                                        .map(|(dk, _)| *dk == DepKind::Normal)
+                                        .unwrap_or(true)
+                                }
+                            })
                             .collect()
                     } else {
                         Vec::new()
                     };
 
-                    let card_w = 185.0f32;
-                    let card_h = 62.0f32;
-                    let gap_x = 24.0f32;
+                    let ws_card_w = 240.0f32;
+                    let ws_card_h = 84.0f32;
+                    let ext_card_w = 195.0f32;
+                    let ext_card_h = 74.0f32;
+                    let gap_x = 20.0f32;
                     let gap_y = 22.0f32;
-                    let cols = ((center_w - 40.0) / (card_w + gap_x)).floor().max(2.0) as usize;
 
-                    let ws_rows = ws_crates.len().div_ceil(cols).max(1);
-                    let ext_rows = ext_crates.len().div_ceil(cols).max(1);
+                    let ext_cols = ((center_w - 40.0) / (ext_card_w + gap_x))
+                        .floor()
+                        .max(2.0) as usize;
+                    let ws_cols = ((center_w - 40.0) / (ws_card_w + gap_x))
+                        .floor()
+                        .max(1.0) as usize;
+
+                    let ws_rows = ws_crates.len().div_ceil(ws_cols).max(1);
+                    let ext_rows = ext_crates.len().div_ceil(ext_cols).max(1);
                     let ws_section_h = if ws_crates.is_empty() {
                         0.0
                     } else {
-                        44.0 + ws_rows as f32 * (card_h + gap_y) + 56.0
+                        44.0 + ws_rows as f32 * (ws_card_h + gap_y) + 74.0
                     };
                     let total_h = (ws_section_h
                         + 44.0
-                        + ext_rows as f32 * (card_h + gap_y)
+                        + ext_rows as f32 * (ext_card_h + gap_y)
                         + 40.0)
                         .max(body_h - 12.0);
-                    let total_w = (cols as f32 * (card_w + gap_x) + 48.0).max(center_w - 12.0);
+                    let total_w =
+                        (ext_cols as f32 * (ext_card_w + gap_x) + 48.0).max(center_w - 12.0);
 
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::new(total_w, total_h), Sense::click());
                     let painter = ui.painter_at(rect);
                     painter.rect_filled(rect, 0.0, palette.canvas_bg);
 
+                    // Subtle dot grid
+                    let step = 28.0f32;
+                    let mut gx = rect.min.x + 14.0;
+                    while gx < rect.max.x {
+                        let mut gy = rect.min.y + 14.0;
+                        while gy < rect.max.y {
+                            painter.circle_filled(Pos2::new(gx, gy), 1.1, palette.canvas_grid);
+                            gy += step;
+                        }
+                        gx += step;
+                    }
+
                     let mut card_rects: HashMap<&str, Rect> = HashMap::new();
 
-                    // Compute workspace crate rects
+                    // Center-aligned Workspace Crates tier
                     let mut y = rect.min.y + 38.0;
                     if !ws_crates.is_empty() {
                         painter.text(
@@ -149,45 +236,50 @@ pub fn show_crates_view(
                             FontId::new(11.0, FontFamily::Proportional),
                             palette.entry_color,
                         );
+                        let row_items = ws_crates.len().min(ws_cols);
+                        let row_w = row_items as f32 * ws_card_w
+                            + (row_items.saturating_sub(1)) as f32 * gap_x;
+                        let start_x = rect.min.x + ((total_w - row_w) * 0.5).max(20.0);
+
                         for (i, k) in ws_crates.iter().enumerate() {
-                            let c = i % cols;
-                            let r = i / cols;
+                            let c = i % ws_cols;
+                            let r = i / ws_cols;
                             let pos = Pos2::new(
-                                rect.min.x + 20.0 + c as f32 * (card_w + gap_x),
-                                y + r as f32 * (card_h + gap_y),
+                                start_x + c as f32 * (ws_card_w + gap_x),
+                                y + r as f32 * (ws_card_h + gap_y),
                             );
                             card_rects.insert(
                                 k.name.as_str(),
-                                Rect::from_min_size(pos, Vec2::new(card_w, card_h)),
+                                Rect::from_min_size(pos, Vec2::new(ws_card_w, ws_card_h)),
                             );
                         }
-                        y += ws_rows as f32 * (card_h + gap_y) + 56.0;
+                        y += ws_rows as f32 * (ws_card_h + gap_y) + 74.0;
                     }
 
-                    // Compute external crate rects
+                    // External Dependencies tier
                     if !ext_crates.is_empty() {
                         painter.text(
-                            Pos2::new(rect.min.x + 20.0, y - 20.0),
+                            Pos2::new(rect.min.x + 20.0, y - 22.0),
                             Align2::LEFT_CENTER,
                             "EXTERNAL DEPENDENCIES",
                             FontId::new(11.0, FontFamily::Proportional),
                             palette.crate_color,
                         );
                         for (i, k) in ext_crates.iter().enumerate() {
-                            let c = i % cols;
-                            let r = i / cols;
+                            let c = i % ext_cols;
+                            let r = i / ext_cols;
                             let pos = Pos2::new(
-                                rect.min.x + 20.0 + c as f32 * (card_w + gap_x),
-                                y + r as f32 * (card_h + gap_y),
+                                rect.min.x + 20.0 + c as f32 * (ext_card_w + gap_x),
+                                y + r as f32 * (ext_card_h + gap_y),
                             );
                             card_rects.insert(
                                 k.name.as_str(),
-                                Rect::from_min_size(pos, Vec2::new(card_w, card_h)),
+                                Rect::from_min_size(pos, Vec2::new(ext_card_w, ext_card_h)),
                             );
                         }
                     }
 
-                    // Draw directional dependency curves (behind cards)
+                    // Draw curved dependency arrows with arrowheads
                     for k in &ws_crates {
                         let Some(&from_r) = card_rects.get(k.name.as_str()) else {
                             continue;
@@ -208,7 +300,7 @@ pub fn show_crates_view(
                             } else {
                                 palette.crate_color
                             };
-                            let alpha = if highlighted { 220 } else { 75 };
+                            let alpha = if highlighted { 225 } else { 72 };
                             let col = Color32::from_rgba_unmultiplied(
                                 base_col.r(),
                                 base_col.g(),
@@ -220,9 +312,9 @@ pub fn show_crates_view(
                             let mid_y = (p1.y + p2.y) * 0.5;
                             let c1 = Pos2::new(p1.x, mid_y);
                             let c2 = Pos2::new(p2.x, mid_y);
-                            let pts: Vec<Pos2> = (0..=14)
+                            let pts: Vec<Pos2> = (0..=16)
                                 .map(|s| {
-                                    let t = s as f32 / 14.0;
+                                    let t = s as f32 / 16.0;
                                     let mt = 1.0 - t;
                                     Pos2::new(
                                         mt * mt * mt * p1.x
@@ -237,9 +329,19 @@ pub fn show_crates_view(
                                 })
                                 .collect();
                             painter.add(egui::Shape::line(
-                                pts,
+                                pts.clone(),
                                 Stroke::new(if highlighted { 2.0_f32 } else { 1.2_f32 }, col),
                             ));
+                            if highlighted && pts.len() >= 2 {
+                                let prev = pts[pts.len() - 2];
+                                let dir = (p2 - prev).normalized();
+                                let perp = Vec2::new(-dir.y, dir.x);
+                                painter.add(egui::Shape::convex_polygon(
+                                    vec![p2, p2 - dir * 7.0 + perp * 4.0, p2 - dir * 7.0 - perp * 4.0],
+                                    col,
+                                    Stroke::NONE,
+                                ));
+                            }
                         }
                     }
 
@@ -255,9 +357,10 @@ pub fn show_crates_view(
                             continue;
                         };
                         if let Some(pos) = click_pos
-                            && r.contains(pos) {
-                                state.selected_crate = Some(k.name.clone());
-                            }
+                            && r.contains(pos)
+                        {
+                            state.selected_crate = Some(k.name.clone());
+                        }
                         let sel = state.selected_crate.as_deref() == Some(k.name.as_str());
                         let stroke_col = if sel {
                             palette.accent
@@ -266,6 +369,13 @@ pub fn show_crates_view(
                         } else {
                             palette.crate_color
                         };
+
+                        // Subtle shadow
+                        painter.rect_filled(
+                            r.translate(Vec2::new(0.0, 3.0)),
+                            CornerRadius::same(8),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, if palette.is_dark { 65 } else { 20 }),
+                        );
                         painter.rect_filled(r, CornerRadius::same(8), palette.card_bg);
                         painter.rect_stroke(
                             r,
@@ -275,109 +385,236 @@ pub fn show_crates_view(
                         );
 
                         let cp = painter.with_clip_rect(r);
+                        // Title + version
                         cp.text(
-                            Pos2::new(r.min.x + 12.0, r.min.y + 22.0),
+                            Pos2::new(r.min.x + 12.0, r.min.y + 20.0),
                             Align2::LEFT_CENTER,
                             &k.name,
-                            FontId::new(13.0, FontFamily::Monospace),
+                            FontId::new(13.5, FontFamily::Monospace),
                             palette.text_primary,
                         );
-                        cp.text(
-                            Pos2::new(r.min.x + 12.0, r.min.y + 44.0),
-                            Align2::LEFT_CENTER,
-                            if k.is_workspace_member {
-                                format!("v{} • {} deps", k.version, k.dependencies.len())
-                            } else {
-                                format!("v{}", k.version)
-                            },
-                            FontId::new(10.5, FontFamily::Monospace),
-                            palette.text_muted,
-                        );
+
+                        if k.is_workspace_member {
+                            let (files, loc, syms) = crate_stats
+                                .get(k.name.as_str())
+                                .copied()
+                                .unwrap_or((0, 0, 0));
+                            cp.text(
+                                Pos2::new(r.min.x + 12.0, r.min.y + 42.0),
+                                Align2::LEFT_CENTER,
+                                format!("v{}  •  {} deps", k.version, k.dependencies.len()),
+                                FontId::new(10.5, FontFamily::Monospace),
+                                palette.entry_color,
+                            );
+                            cp.text(
+                                Pos2::new(r.min.x + 12.0, r.min.y + 64.0),
+                                Align2::LEFT_CENTER,
+                                format!("{files} files • {loc} LOC • {syms} symbols"),
+                                FontId::new(10.0, FontFamily::Monospace),
+                                palette.text_muted,
+                            );
+                        } else {
+                            let (dk, feats) = dep_meta
+                                .get(k.name.as_str())
+                                .cloned()
+                                .unwrap_or((DepKind::Normal, Vec::new()));
+                            let kind_tag = match dk {
+                                DepKind::Normal => "DEP",
+                                DepKind::Dev => "DEV",
+                                DepKind::Build => "BUILD",
+                            };
+                            cp.text(
+                                Pos2::new(r.min.x + 12.0, r.min.y + 40.0),
+                                Align2::LEFT_CENTER,
+                                format!("[{kind_tag}]  v{}", k.version),
+                                FontId::new(10.5, FontFamily::Monospace),
+                                palette.crate_color,
+                            );
+                            if !feats.is_empty() {
+                                cp.text(
+                                    Pos2::new(r.min.x + 12.0, r.min.y + 59.0),
+                                    Align2::LEFT_CENTER,
+                                    format!("features: {}", feats.join(", ")),
+                                    FontId::new(9.5, FontFamily::Monospace),
+                                    palette.text_muted,
+                                );
+                            }
+                        }
                     }
                 });
         });
 
         ui.separator();
 
-        // Right Inspector: Crate Details, Feature Flags & Reverse Dependencies
+        // Right Inspector: Crate Details, Actions, Feature Flags & Reverse Dependencies
         ui.allocate_ui(egui::vec2(right_w, body_h), |ui| {
-            if let Some(sel_name) = state.selected_crate.as_deref()
-                && let Some(k) = graph.crates.iter().find(|c| c.name == sel_name) {
-                    ui.label(
-                        RichText::new(format!("Crate Details: {}", k.name))
+            egui::ScrollArea::vertical()
+                .id_salt("crate_inspector_scroll")
+                .show(ui, |ui| {
+                    if let Some(sel_name) = state.selected_crate.as_deref()
+                        && let Some(k) = graph.crates.iter().find(|c| c.name == sel_name)
+                    {
+                        ui.label(
+                            RichText::new(if k.is_workspace_member {
+                                "WORKSPACE CRATE"
+                            } else {
+                                "EXTERNAL CRATE"
+                            })
+                            .size(10.5)
                             .strong()
-                            .size(15.0),
-                    );
-                    ui.label(
-                        RichText::new(format!("Version: {}", k.version))
-                            .monospace()
-                            .color(palette.text_secondary),
-                    );
-                    if let Some(lic) = &k.license {
-                        ui.label(
-                            RichText::new(format!("License: {lic}"))
-                                .small()
-                                .color(palette.text_muted),
+                            .color(if k.is_workspace_member {
+                                palette.entry_color
+                            } else {
+                                palette.crate_color
+                            }),
                         );
-                    }
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("Direct Dependencies ({})", k.dependencies.len()))
-                            .strong(),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("crate_deps_scroll")
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            for d in &k.dependencies {
-                                if !state.show_dev && d.kind != DepKind::Normal {
-                                    continue;
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(&d.name).monospace().strong());
-                                    ui.label(
-                                        RichText::new(&d.req)
-                                            .small()
-                                            .monospace()
-                                            .color(palette.text_muted),
-                                    );
-                                    for feat in d.features.iter().take(3) {
-                                        Frame::new()
-                                            .fill(palette.elevated_bg)
-                                            .stroke(Stroke::new(1.0_f32, palette.border))
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(egui::Margin::symmetric(5, 1))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(feat)
-                                                        .small()
-                                                        .monospace()
-                                                        .color(palette.crate_color),
-                                                );
-                                            });
-                                    }
-                                });
-                            }
-                        });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    let used_by: Vec<&str> = graph
-                        .crates
-                        .iter()
-                        .filter(|c| c.dependencies.iter().any(|d| d.name == k.name))
-                        .map(|c| c.name.as_str())
-                        .collect();
-                    ui.label(RichText::new(format!("Used By ({})", used_by.len())).strong());
-                    for u in used_by {
+                        ui.label(RichText::new(&k.name).strong().size(17.0).monospace());
                         ui.label(
-                            RichText::new(format!("• {u}"))
+                            RichText::new(format!("Version: {}", k.version))
                                 .monospace()
-                                .color(palette.crate_color),
+                                .color(palette.text_secondary),
                         );
+                        if let Some(lic) = &k.license {
+                            ui.label(
+                                RichText::new(format!("License: {lic}"))
+                                    .small()
+                                    .color(palette.text_muted),
+                            );
+                        }
+
+                        if k.is_workspace_member {
+                            let (files, loc, syms) = crate_stats
+                                .get(k.name.as_str())
+                                .copied()
+                                .unwrap_or((0, 0, 0));
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{files} Rust files  •  {loc} LOC  •  {syms} symbols"
+                                ))
+                                .small()
+                                .color(palette.fn_color),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if k.manifest_path.exists() {
+                                    if ui.button("Open Cargo.toml").clicked() {
+                                        action = Some(CratesAction::OpenManifestInEditor(
+                                            k.manifest_path.clone(),
+                                        ));
+                                    }
+                                    if ui.button("Open in IDE").clicked() {
+                                        action = Some(CratesAction::OpenManifestInIde(
+                                            k.manifest_path.clone(),
+                                        ));
+                                    }
+                                }
+                                if ui.button("Show on Graph").clicked() {
+                                    action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
+                                }
+                            });
+                        } else if let Some((_, feats)) = dep_meta.get(k.name.as_str())
+                            && !feats.is_empty()
+                        {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Enabled Features").strong());
+                            ui.horizontal_wrapped(|ui| {
+                                for feat in feats {
+                                    Frame::new()
+                                        .fill(palette.elevated_bg)
+                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(6, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(feat)
+                                                    .small()
+                                                    .monospace()
+                                                    .color(palette.crate_color),
+                                            );
+                                        });
+                                }
+                            });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("Direct Dependencies ({})", k.dependencies.len()))
+                                .strong(),
+                        );
+                        for d in &k.dependencies {
+                            if !state.show_dev && d.kind != DepKind::Normal {
+                                continue;
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(&d.name)
+                                                .monospace()
+                                                .strong()
+                                                .color(palette.text_primary),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    state.selected_crate = Some(d.name.clone());
+                                }
+                                ui.label(
+                                    RichText::new(&d.req)
+                                        .small()
+                                        .monospace()
+                                        .color(palette.text_muted),
+                                );
+                                for feat in d.features.iter().take(3) {
+                                    Frame::new()
+                                        .fill(palette.elevated_bg)
+                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(feat)
+                                                    .small()
+                                                    .monospace()
+                                                    .color(palette.crate_color),
+                                            );
+                                        });
+                                }
+                            });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        let used_by: Vec<&str> = graph
+                            .crates
+                            .iter()
+                            .filter(|c| c.dependencies.iter().any(|d| d.name == k.name))
+                            .map(|c| c.name.as_str())
+                            .collect();
+                        ui.label(RichText::new(format!("Used By ({})", used_by.len())).strong());
+                        if used_by.is_empty() {
+                            ui.label(
+                                RichText::new("Top-level workspace crate")
+                                    .small()
+                                    .color(palette.text_muted),
+                            );
+                        } else {
+                            for u in used_by {
+                                if ui
+                                    .link(RichText::new(format!("• {u}")).monospace())
+                                    .clicked()
+                                {
+                                    state.selected_crate = Some(u.to_owned());
+                                }
+                            }
+                        }
                     }
-                }
+                });
         });
     });
+
+    action
 }
