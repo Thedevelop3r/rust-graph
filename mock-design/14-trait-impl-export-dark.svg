@@ -1,0 +1,254 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <pattern id="dotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#1F2633" />
+    </pattern>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="glowViolet" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#A78BFA" flood-opacity="0.35"/>
+    </filter>
+    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#A78BFA" />
+    </marker>
+    <style>
+      .ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1920" height="1080" fill="#0E1117" />
+  <rect y="56" width="1920" height="1024" fill="url(#dotGrid)" />
+
+  <!-- Top Toolbar -->
+  <rect width="1920" height="56" fill="#161B22" />
+  <line x1="0" y1="56" x2="1920" y2="56" stroke="#28303D" stroke-width="1" />
+
+  <!-- Brand -->
+  <circle cx="34" cy="28" r="8" fill="#F74C00" />
+  <circle cx="48" cy="20" r="4" fill="#38BDF8" />
+  <circle cx="48" cy="36" r="4" fill="#A78BFA" />
+  <line x1="34" y1="28" x2="48" y2="20" stroke="#F74C00" stroke-width="2" />
+  <line x1="34" y1="28" x2="48" y2="36" stroke="#A78BFA" stroke-width="2" />
+  <text x="64" y="34" fill="#E6EDF3" font-size="18" font-weight="700" class="ui">rust-graph</text>
+
+  <!-- Project Pill -->
+  <rect x="180" y="13" width="210" height="30" rx="6" fill="#0E1117" stroke="#28303D" />
+  <text x="196" y="33" fill="#E6EDF3" font-size="13" class="ui">my-rust-engine</text>
+  <rect x="306" y="19" width="44" height="18" rx="4" fill="#1E242E" />
+  <text x="315" y="32" fill="#8B949E" font-size="11" class="mono">main</text>
+  <text x="368" y="33" fill="#8B949E" font-size="12" class="ui">▾</text>
+
+  <!-- Tabs -->
+  <rect x="430" y="12" width="84" height="32" rx="6" fill="#231915" stroke="#F74C00" />
+  <text x="452" y="33" fill="#F74C00" font-size="13" font-weight="600" class="ui">Graph</text>
+  <text x="540" y="33" fill="#8B949E" font-size="13" class="ui">Code</text>
+  <text x="606" y="33" fill="#8B949E" font-size="13" class="ui">Git History</text>
+  <text x="706" y="33" fill="#8B949E" font-size="13" class="ui">Crates</text>
+  <text x="780" y="33" fill="#8B949E" font-size="13" class="ui">Symbols</text>
+
+  <!-- Search & Actions -->
+  <rect x="1210" y="13" width="340" height="30" rx="6" fill="#0E1117" stroke="#28303D" />
+  <text x="1226" y="33" fill="#6E7681" font-size="13" class="ui">Search symbols, traits, files... (Ctrl+K)</text>
+  <rect x="1572" y="13" width="110" height="30" rx="6" fill="#2A1F3D" stroke="#A78BFA" />
+  <text x="1590" y="33" fill="#C4B5FD" font-size="12" font-weight="600" class="ui">Traits View</text>
+  <rect x="1696" y="13" width="96" height="30" rx="6" fill="#F74C00" />
+  <text x="1714" y="33" fill="#FFFFFF" font-size="12" font-weight="600" class="ui">Export ↗</text>
+  <rect x="1806" y="13" width="90" height="30" rx="6" fill="#1E242E" stroke="#28303D" />
+  <text x="1822" y="33" fill="#E6EDF3" font-size="12" class="ui">☾ Dark</text>
+
+  <!-- Left Sidebar -->
+  <rect x="0" y="56" width="260" height="1024" fill="#161B22" />
+  <line x1="260" y1="56" x2="260" y2="1080" stroke="#28303D" stroke-width="1" />
+  <text x="20" y="92" fill="#8B949E" font-size="11" font-weight="700" letter-spacing="1" class="ui">TRAIT HIERARCHY</text>
+
+  <rect x="12" y="108" width="236" height="34" rx="6" fill="#241E36" stroke="#A78BFA" />
+  <text x="24" y="130" fill="#C4B5FD" font-size="13" font-weight="600" class="mono">T  GraphNode</text>
+  <rect x="208" y="116" width="30" height="18" rx="9" fill="#3B2D5E" />
+  <text x="219" y="129" fill="#DDD6FE" font-size="11" class="mono">4</text>
+
+  <text x="24" y="168" fill="#8B949E" font-size="13" class="mono">T  LayoutEngine</text>
+  <text x="218" y="168" fill="#6E7681" font-size="11" class="mono">2</text>
+  <text x="24" y="202" fill="#8B949E" font-size="13" class="mono">T  CodeParser</text>
+  <text x="218" y="202" fill="#6E7681" font-size="11" class="mono">3</text>
+  <text x="24" y="236" fill="#8B949E" font-size="13" class="mono">T  IdeLauncher</text>
+  <text x="218" y="236" fill="#6E7681" font-size="11" class="mono">5</text>
+  <text x="24" y="270" fill="#8B949E" font-size="13" class="mono">T  DiffRenderer</text>
+  <text x="218" y="270" fill="#6E7681" font-size="11" class="mono">2</text>
+
+  <line x1="20" y1="304" x2="240" y2="304" stroke="#28303D" />
+  <text x="20" y="334" fill="#8B949E" font-size="11" font-weight="700" letter-spacing="1" class="ui">IMPLEMENTORS (4)</text>
+  <text x="24" y="366" fill="#E6EDF3" font-size="13" class="mono">S  FileNode</text>
+  <text x="24" y="398" fill="#E6EDF3" font-size="13" class="mono">S  CrateNode</text>
+  <text x="24" y="430" fill="#E6EDF3" font-size="13" class="mono">S  FunctionNode</text>
+  <text x="24" y="462" fill="#E6EDF3" font-size="13" class="mono">S  VariableNode</text>
+
+  <!-- Canvas Floating Filter Bar -->
+  <rect x="300" y="80" width="520" height="38" rx="19" fill="#161B22" stroke="#28303D" />
+  <text x="322" y="104" fill="#C4B5FD" font-size="13" font-weight="600" class="ui">Trait ↔ Impl Explorer</text>
+  <line x1="482" y1="90" x2="482" y2="108" stroke="#28303D" />
+  <text x="498" y="104" fill="#8B949E" font-size="12" class="ui">Dashed edges =</text>
+  <text x="598" y="104" fill="#A78BFA" font-size="12" class="mono">impl GraphNode for T</text>
+
+  <!-- Violet Dashed Impl Edges -->
+  <path d="M 650 390 C 760 390, 740 230, 860 230" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="8 6" marker-end="url(#arrowViolet)" />
+  <path d="M 650 430 C 750 430, 760 410, 860 410" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="8 6" marker-end="url(#arrowViolet)" />
+  <path d="M 650 470 C 750 470, 760 595, 860 595" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="8 6" marker-end="url(#arrowViolet)" />
+  <path d="M 650 510 C 760 510, 740 780, 860 780" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="8 6" marker-end="url(#arrowViolet)" />
+
+  <!-- Edge Labels -->
+  <rect x="720" y="286" width="60" height="22" rx="11" fill="#1E1830" stroke="#A78BFA" />
+  <text x="735" y="301" fill="#DDD6FE" font-size="11" class="mono">impl</text>
+  <rect x="728" y="405" width="60" height="22" rx="11" fill="#1E1830" stroke="#A78BFA" />
+  <text x="743" y="420" fill="#DDD6FE" font-size="11" class="mono">impl</text>
+  <rect x="728" y="528" width="60" height="22" rx="11" fill="#1E1830" stroke="#A78BFA" />
+  <text x="743" y="543" fill="#DDD6FE" font-size="11" class="mono">impl</text>
+  <rect x="720" y="660" width="60" height="22" rx="11" fill="#1E1830" stroke="#A78BFA" />
+  <text x="735" y="675" fill="#DDD6FE" font-size="11" class="mono">impl</text>
+
+  <!-- Central Trait Node: trait GraphNode -->
+  <g filter="url(#glowViolet)">
+    <rect x="330" y="340" width="320" height="215" rx="12" fill="#161B22" stroke="#A78BFA" stroke-width="2" />
+    <rect x="330" y="340" width="320" height="44" rx="12" fill="#2A1F42" />
+    <rect x="330" y="370" width="320" height="14" fill="#2A1F42" />
+    <rect x="346" y="352" width="54" height="20" rx="4" fill="#A78BFA" />
+    <text x="355" y="366" fill="#0E1117" font-size="11" font-weight="700" class="mono">TRAIT</text>
+    <text x="412" y="368" fill="#F3E8FF" font-size="16" font-weight="700" class="mono">GraphNode</text>
+    <text x="348" y="408" fill="#8B949E" font-size="12" class="mono">src/graph/model.rs : 14</text>
+    <line x1="346" y1="422" x2="634" y2="422" stroke="#28303D" />
+    <text x="348" y="448" fill="#34D399" font-size="13" class="mono">fn id(&amp;self) -&gt; NodeId</text>
+    <text x="348" y="476" fill="#34D399" font-size="13" class="mono">fn label(&amp;self) -&gt; &amp;str</text>
+    <text x="348" y="504" fill="#34D399" font-size="13" class="mono">fn connections(&amp;self) -&gt; &amp;[Edge]</text>
+    <text x="348" y="532" fill="#38BDF8" font-size="13" class="mono">fn kind(&amp;self) -&gt; NodeKind</text>
+  </g>
+
+  <!-- Struct Node 1: FileNode -->
+  <rect x="860" y="160" width="280" height="130" rx="10" fill="#161B22" stroke="#38BDF8" stroke-width="1.5" />
+  <rect x="860" y="160" width="280" height="38" rx="10" fill="#142636" />
+  <rect x="860" y="186" width="280" height="12" fill="#142636" />
+  <rect x="874" y="170" width="56" height="18" rx="4" fill="#38BDF8" />
+  <text x="880" y="183" fill="#0E1117" font-size="10" font-weight="700" class="mono">STRUCT</text>
+  <text x="942" y="184" fill="#E6EDF3" font-size="15" font-weight="600" class="mono">FileNode</text>
+  <text x="876" y="222" fill="#8B949E" font-size="12" class="mono">src/graph/nodes/file.rs</text>
+  <text x="876" y="248" fill="#E6EDF3" font-size="12" class="mono">path: PathBuf, loc: usize</text>
+  <text x="876" y="272" fill="#A78BFA" font-size="12" class="mono">4/4 trait methods impl</text>
+
+  <!-- Struct Node 2: CrateNode -->
+  <rect x="860" y="345" width="280" height="130" rx="10" fill="#161B22" stroke="#F74C00" stroke-width="1.5" />
+  <rect x="860" y="345" width="280" height="38" rx="10" fill="#2E1B14" />
+  <rect x="860" y="371" width="280" height="12" fill="#2E1B14" />
+  <rect x="874" y="355" width="56" height="18" rx="4" fill="#F74C00" />
+  <text x="880" y="368" fill="#FFFFFF" font-size="10" font-weight="700" class="mono">STRUCT</text>
+  <text x="942" y="369" fill="#E6EDF3" font-size="15" font-weight="600" class="mono">CrateNode</text>
+  <text x="876" y="407" fill="#8B949E" font-size="12" class="mono">src/graph/nodes/crate_node.rs</text>
+  <text x="876" y="433" fill="#E6EDF3" font-size="12" class="mono">name: String, ver: SemVer</text>
+  <text x="876" y="457" fill="#A78BFA" font-size="12" class="mono">4/4 trait methods impl</text>
+
+  <!-- Struct Node 3: FunctionNode -->
+  <rect x="860" y="530" width="280" height="130" rx="10" fill="#161B22" stroke="#34D399" stroke-width="1.5" />
+  <rect x="860" y="530" width="280" height="38" rx="10" fill="#122B24" />
+  <rect x="860" y="556" width="280" height="12" fill="#122B24" />
+  <rect x="874" y="540" width="56" height="18" rx="4" fill="#34D399" />
+  <text x="880" y="553" fill="#0E1117" font-size="10" font-weight="700" class="mono">STRUCT</text>
+  <text x="942" y="554" fill="#E6EDF3" font-size="15" font-weight="600" class="mono">FunctionNode</text>
+  <text x="876" y="592" fill="#8B949E" font-size="12" class="mono">src/graph/nodes/func.rs</text>
+  <text x="876" y="618" fill="#E6EDF3" font-size="12" class="mono">sig: String, is_unsafe: bool</text>
+  <text x="876" y="642" fill="#A78BFA" font-size="12" class="mono">4/4 trait methods impl</text>
+
+  <!-- Struct Node 4: VariableNode -->
+  <rect x="860" y="715" width="280" height="130" rx="10" fill="#161B22" stroke="#A78BFA" stroke-width="1.5" />
+  <rect x="860" y="715" width="280" height="38" rx="10" fill="#221C35" />
+  <rect x="860" y="741" width="280" height="12" fill="#221C35" />
+  <rect x="874" y="725" width="56" height="18" rx="4" fill="#A78BFA" />
+  <text x="880" y="738" fill="#0E1117" font-size="10" font-weight="700" class="mono">STRUCT</text>
+  <text x="942" y="739" fill="#E6EDF3" font-size="15" font-weight="600" class="mono">VariableNode</text>
+  <text x="876" y="777" fill="#8B949E" font-size="12" class="mono">src/graph/nodes/var.rs</text>
+  <text x="876" y="803" fill="#E6EDF3" font-size="12" class="mono">ty: String, is_mut: bool</text>
+  <text x="876" y="827" fill="#A78BFA" font-size="12" class="mono">4/4 trait methods impl</text>
+
+  <!-- Foreground Export Architecture Diagram Modal -->
+  <g filter="url(#shadow)">
+    <rect x="1220" y="135" width="630" height="805" rx="16" fill="#161B22" stroke="#303846" stroke-width="1.5" />
+
+    <!-- Modal Header -->
+    <text x="1256" y="185" fill="#E6EDF3" font-size="22" font-weight="700" class="ui">Export Architecture Diagram</text>
+    <text x="1256" y="210" fill="#8B949E" font-size="13" class="ui">Save the active Rust graph view for documentation, READMEs, or PR reviews.</text>
+    <text x="1804" y="184" fill="#8B949E" font-size="22" class="ui">×</text>
+    <line x1="1220" y1="232" x2="1850" y2="232" stroke="#28303D" />
+
+    <!-- Format Cards -->
+    <text x="1256" y="266" fill="#8B949E" font-size="11" font-weight="700" letter-spacing="1" class="ui">EXPORT FORMAT</text>
+
+    <!-- SVG Card (Selected) -->
+    <rect x="1256" y="282" width="174" height="104" rx="10" fill="#231915" stroke="#F74C00" stroke-width="2" />
+    <rect x="1272" y="298" width="44" height="22" rx="4" fill="#F74C00" />
+    <text x="1282" y="313" fill="#FFFFFF" font-size="11" font-weight="700" class="mono">SVG</text>
+    <text x="1272" y="346" fill="#E6EDF3" font-size="15" font-weight="600" class="ui">SVG Vector</text>
+    <text x="1272" y="368" fill="#8B949E" font-size="12" class="ui">Infinite zoom crisp</text>
+
+    <!-- PNG Card -->
+    <rect x="1448" y="282" width="174" height="104" rx="10" fill="#0E1117" stroke="#28303D" stroke-width="1.5" />
+    <rect x="1464" y="298" width="44" height="22" rx="4" fill="#1E242E" />
+    <text x="1474" y="313" fill="#38BDF8" font-size="11" font-weight="700" class="mono">PNG</text>
+    <text x="1464" y="346" fill="#E6EDF3" font-size="15" font-weight="600" class="ui">PNG Image (2x)</text>
+    <text x="1464" y="368" fill="#8B949E" font-size="12" class="ui">High-DPI raster</text>
+
+    <!-- Mermaid Card -->
+    <rect x="1640" y="282" width="174" height="104" rx="10" fill="#0E1117" stroke="#28303D" stroke-width="1.5" />
+    <rect x="1656" y="298" width="44" height="22" rx="4" fill="#1E242E" />
+    <text x="1667" y="313" fill="#34D399" font-size="11" font-weight="700" class="mono">.MD</text>
+    <text x="1656" y="346" fill="#E6EDF3" font-size="15" font-weight="600" class="ui">Mermaid .md</text>
+    <text x="1656" y="368" fill="#8B949E" font-size="12" class="ui">GitHub / Docs ready</text>
+
+    <!-- Options -->
+    <text x="1256" y="426" fill="#8B949E" font-size="11" font-weight="700" letter-spacing="1" class="ui">DIAGRAM OPTIONS</text>
+
+    <!-- Option 1 ON -->
+    <rect x="1256" y="442" width="558" height="44" rx="8" fill="#0E1117" stroke="#28303D" />
+    <text x="1276" y="469" fill="#E6EDF3" font-size="14" class="ui">Use Current Theme (Dark)</text>
+    <rect x="1754" y="453" width="42" height="22" rx="11" fill="#F74C00" />
+    <circle cx="1785" cy="464" r="8" fill="#FFFFFF" />
+
+    <!-- Option 2 ON -->
+    <rect x="1256" y="496" width="558" height="44" rx="8" fill="#0E1117" stroke="#28303D" />
+    <text x="1276" y="523" fill="#E6EDF3" font-size="14" class="ui">Export Focused Subgraph Only (Trait ↔ Impl)</text>
+    <rect x="1754" y="507" width="42" height="22" rx="11" fill="#F74C00" />
+    <circle cx="1785" cy="518" r="8" fill="#FFFFFF" />
+
+    <!-- Option 3 OFF -->
+    <rect x="1256" y="550" width="558" height="44" rx="8" fill="#0E1117" stroke="#28303D" />
+    <text x="1276" y="577" fill="#E6EDF3" font-size="14" class="ui">Include Legend &amp; Minimap Overlay</text>
+    <rect x="1754" y="561" width="42" height="22" rx="11" fill="#28303D" />
+    <circle cx="1765" cy="572" r="8" fill="#8B949E" />
+
+    <!-- Live Preview Box -->
+    <text x="1256" y="630" fill="#8B949E" font-size="11" font-weight="700" letter-spacing="1" class="ui">LIVE PREVIEW (1920 × 1080 SVG)</text>
+    <rect x="1256" y="646" width="558" height="190" rx="10" fill="#0E1117" stroke="#28303D" />
+    <!-- Mini preview graph -->
+    <rect x="1310" y="704" width="126" height="74" rx="6" fill="#2A1F42" stroke="#A78BFA" />
+    <text x="1324" y="732" fill="#F3E8FF" font-size="12" font-weight="600" class="mono">trait GraphNode</text>
+    <text x="1324" y="754" fill="#A78BFA" font-size="10" class="mono">4 methods</text>
+    <line x1="1436" y1="726" x2="1540" y2="684" stroke="#A78BFA" stroke-dasharray="4 3" stroke-width="1.5" />
+    <line x1="1436" y1="736" x2="1540" y2="722" stroke="#A78BFA" stroke-dasharray="4 3" stroke-width="1.5" />
+    <line x1="1436" y1="746" x2="1540" y2="760" stroke="#A78BFA" stroke-dasharray="4 3" stroke-width="1.5" />
+    <line x1="1436" y1="756" x2="1540" y2="798" stroke="#A78BFA" stroke-dasharray="4 3" stroke-width="1.5" />
+    <rect x="1540" y="670" width="120" height="26" rx="4" fill="#161B22" stroke="#38BDF8" />
+    <text x="1554" y="687" fill="#E6EDF3" font-size="11" class="mono">FileNode</text>
+    <rect x="1540" y="708" width="120" height="26" rx="4" fill="#161B22" stroke="#F74C00" />
+    <text x="1554" y="725" fill="#E6EDF3" font-size="11" class="mono">CrateNode</text>
+    <rect x="1540" y="746" width="120" height="26" rx="4" fill="#161B22" stroke="#34D399" />
+    <text x="1554" y="763" fill="#E6EDF3" font-size="11" class="mono">FunctionNode</text>
+    <rect x="1540" y="784" width="120" height="26" rx="4" fill="#161B22" stroke="#A78BFA" />
+    <text x="1554" y="801" fill="#E6EDF3" font-size="11" class="mono">VariableNode</text>
+
+    <!-- Footer Buttons -->
+    <line x1="1220" y1="862" x2="1850" y2="862" stroke="#28303D" />
+    <text x="1256" y="906" fill="#8B949E" font-size="12" class="mono">docs/architecture-traits.svg</text>
+    <rect x="1546" y="882" width="100" height="38" rx="8" fill="#1E242E" stroke="#28303D" />
+    <text x="1574" y="906" fill="#E6EDF3" font-size="13" font-weight="600" class="ui">Cancel</text>
+    <rect x="1660" y="882" width="154" height="38" rx="8" fill="#F74C00" />
+    <text x="1682" y="906" fill="#FFFFFF" font-size="13" font-weight="600" class="ui">Export Diagram...</text>
+  </g>
+</svg>
