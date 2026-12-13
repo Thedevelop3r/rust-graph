@@ -303,7 +303,7 @@ impl AppSettings {
     pub fn clamp_values(&mut self) {
         self.ui_scale = self.ui_scale.clamp(0.75, 2.0);
         self.ui_font_size = self.ui_font_size.clamp(10.0, 22.0);
-        self.code_font_size = self.code_font_size.clamp(10.0, 24.0);
+        self.code_font_size = self.code_font_size.clamp(8.0, 32.0);
         self.graph_title_font_size = self.graph_title_font_size.clamp(10.0, 22.0);
         self.graph_body_font_size = self.graph_body_font_size.clamp(9.0, 18.0);
         self.code_line_height = self.code_line_height.clamp(1.1, 2.0);

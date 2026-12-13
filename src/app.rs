@@ -21,7 +21,7 @@ use crate::ide::{merge_detected_ides, open_in_ide, reveal_in_explorer};
 use crate::parser::workspace::{normalize_project_root, parse_workspace};
 use crate::theme::{ThemePalette, apply_fonts, apply_theme};
 use crate::ui::code_editor::{
-    EditorAction, EditorTab, format_file_with_rustfmt, show_code_editor,
+    EditorAction, EditorTab, EditorUiState, format_file_with_rustfmt, show_code_editor,
 };
 use crate::ui::crates_view::{CratesAction, CratesViewState, show_crates_view};
 use crate::ui::git_history_view::{
@@ -100,6 +100,7 @@ pub struct RustGraphApp {
     editor_tabs: Vec<EditorTab>,
     active_editor_idx: usize,
     show_split_outline: bool,
+    editor_ui_state: EditorUiState,
 
     // Git history & Crates states
     git_history: GitHistoryState,
@@ -167,6 +168,7 @@ impl RustGraphApp {
             editor_tabs: Vec::new(),
             active_editor_idx: 0,
             show_split_outline: true,
+            editor_ui_state: EditorUiState::default(),
             git_history: GitHistoryState::default(),
             crates_state: CratesViewState::default(),
             palette_state: CommandPaletteState::default(),
@@ -343,6 +345,9 @@ impl RustGraphApp {
     }
 
     fn open_file_in_editor(&mut self, path: &Path, line: usize) {
+        if line > 1 {
+            self.editor_ui_state.scroll_to_line = Some(line);
+        }
         if let Some(idx) = self.editor_tabs.iter().position(|t| t.path == path) {
             self.active_editor_idx = idx;
             self.editor_tabs[idx].cursor_line = line;
@@ -1438,6 +1443,7 @@ impl eframe::App for RustGraphApp {
                             &mut self.editor_tabs,
                             &mut self.active_editor_idx,
                             &mut self.show_split_outline,
+                            &mut self.editor_ui_state,
                             graph_ref,
                             &self.cargo_result.diagnostics,
                             &mut self.settings,
@@ -1448,9 +1454,11 @@ impl eframe::App for RustGraphApp {
                                 EditorAction::Saved(p) => {
                                     self.show_toast(format!("Saved {}", p.display()));
                                     if self.settings.auto_reload_on_save
-                                        && let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
-                                            self.open_project(root);
-                                        }
+                                        && let Some(root) =
+                                            self.graph.as_ref().map(|g| g.root.clone())
+                                    {
+                                        self.open_project(root);
+                                    }
                                 }
                                 EditorAction::OpenInIde { ide_id, path, line } => {
                                     self.launch_ide_by_id(&ide_id, &path, line);
@@ -1461,7 +1469,9 @@ impl eframe::App for RustGraphApp {
                                 EditorAction::FormatRequested(path) => {
                                     match format_file_with_rustfmt(&path) {
                                         Ok(formatted) => {
-                                            if let Some(tab) = self.editor_tabs.get_mut(self.active_editor_idx) {
+                                            if let Some(tab) =
+                                                self.editor_tabs.get_mut(self.active_editor_idx)
+                                            {
                                                 tab.content = formatted.clone();
                                                 tab.saved_content = formatted;
                                             }
@@ -1469,6 +1479,14 @@ impl eframe::App for RustGraphApp {
                                         }
                                         Err(e) => self.show_toast(e),
                                     }
+                                }
+                                EditorAction::CopyText(text) => {
+                                    ctx.copy_text(text.clone());
+                                    self.show_toast(format!("Copied: {text}"));
+                                }
+                                EditorAction::FontSizeChanged => {
+                                    self.palette = apply_theme(ctx, &self.settings);
+                                    let _ = self.settings.save();
                                 }
                                 EditorAction::ShowToast(msg) => self.show_toast(msg),
                             }
