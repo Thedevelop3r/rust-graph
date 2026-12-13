@@ -9,6 +9,7 @@ use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
 use crate::config::AppSettings;
 use crate::git::BlameLine;
 use crate::graph::ProjectGraph;
+use crate::parser::{ParsedSymbol, SymbolKind};
 use crate::theme::ThemePalette;
 use crate::ui::components::{code_zoom_controls, empty_state};
 use crate::ui::syntax::highlight_rust_code_with_highlight;
@@ -100,6 +101,63 @@ pub fn format_file_with_rustfmt(path: &Path) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     fs::read_to_string(path).map_err(|e| format!("Failed to read formatted file: {e}"))
+}
+
+fn line_matches_symbol_decl(line: &str, sym: &ParsedSymbol) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("//") {
+        return false;
+    }
+    let short_name = sym.name.rsplit("::").next().unwrap_or(&sym.name);
+    let kw = match sym.kind {
+        SymbolKind::Function => "fn ",
+        SymbolKind::Struct => "struct ",
+        SymbolKind::Enum => "enum ",
+        SymbolKind::Trait => "trait ",
+        SymbolKind::Impl => "impl",
+        SymbolKind::Const => "const ",
+        SymbolKind::Static => "static ",
+        SymbolKind::TypeAlias => "type ",
+        SymbolKind::Macro => "macro_rules!",
+    };
+    if sym.kind == SymbolKind::Impl {
+        return trimmed.contains("impl") && trimmed.contains(short_name);
+    }
+    if let Some(pos) = trimmed.find(kw) {
+        let after = &trimmed[pos + kw.len()..].trim_start();
+        if let Some(rest) = after.strip_prefix(short_name) {
+            let next_ok = rest
+                .chars()
+                .next()
+                .map(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(true);
+            return next_ok;
+        }
+    }
+    false
+}
+
+/// Resolves the exact 1-based line of `sym` inside the live editor buffer `content`,
+/// preferring the nearest matching declaration to `sym.line` so edits or attributes never cause drift.
+fn resolve_live_symbol_line(content: &str, sym: &ParsedSymbol) -> usize {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let max_ln = lines.len().max(1);
+    let hint = sym.line.clamp(1, max_ln);
+
+    if let Some(line) = lines.get(hint - 1)
+        && line_matches_symbol_decl(line, sym)
+    {
+        return hint;
+    }
+
+    // Find the closest matching declaration to `hint`
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line_matches_symbol_decl(line, sym))
+        .min_by_key(|(idx, _)| (idx + 1).abs_diff(hint))
+        .map(|(idx, _)| idx + 1)
+        .unwrap_or(hint)
 }
 
 fn find_match_lines(content: &str, query: &str, case_sensitive: bool) -> Vec<usize> {
@@ -574,7 +632,7 @@ pub fn show_code_editor(
                     ui.horizontal_top(|ui| {
                         // Tinted line number gutter with active highlighted line accent
                         if settings.show_line_numbers {
-                            let line_count = tab.content.lines().count().max(1);
+                            let line_count = tab.content.split('\n').count().max(1);
                             let mut gutter_job = egui::text::LayoutJob::default();
                             let g_font = FontId::new(settings.code_font_size, FontFamily::Monospace);
                             for n in 1..=line_count {
@@ -588,7 +646,11 @@ pub fn show_code_editor(
                                 if is_hl {
                                     fmt.background = palette.accent_soft;
                                 }
-                                gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
+                                if n < line_count {
+                                    gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
+                                } else {
+                                    gutter_job.append(&format!("{n:>4} "), 0.0, fmt);
+                                }
                             }
                             Frame::new()
                                 .fill(palette.panel_bg)
@@ -728,7 +790,8 @@ pub fn show_code_editor(
                                 ui.label(RichText::new("Symbols (click to highlight & jump)").strong());
                                 ui.add_space(4.0);
                                 for sym in &node.symbols {
-                                    let is_active_sym = ui_state.highlighted_line == Some(sym.line)
+                                    let live_line = resolve_live_symbol_line(&tab.content, sym);
+                                    let is_active_sym = ui_state.highlighted_line == Some(live_line)
                                         && ui_state.highlighted_symbol.as_deref()
                                             == Some(sym.name.as_str());
                                     let row_bg = if is_active_sym {
@@ -771,8 +834,7 @@ pub fn show_code_editor(
                                                         ui.add(
                                                             egui::Label::new(
                                                                 RichText::new(format!(
-                                                                    ":{}",
-                                                                    sym.line
+                                                                    ":{live_line}"
                                                                 ))
                                                                 .font(FontId::new(
                                                                     11.0,
@@ -791,9 +853,9 @@ pub fn show_code_editor(
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
 
                                     if row_resp.clicked() {
-                                        tab.cursor_line = sym.line;
-                                        ui_state.scroll_to_line = Some(sym.line);
-                                        ui_state.highlighted_line = Some(sym.line);
+                                        tab.cursor_line = live_line;
+                                        ui_state.scroll_to_line = Some(live_line);
+                                        ui_state.highlighted_line = Some(live_line);
                                         ui_state.highlighted_symbol = Some(sym.name.clone());
                                     }
                                     if row_resp.double_clicked()
@@ -802,7 +864,7 @@ pub fn show_code_editor(
                                         action = Some(EditorAction::OpenInIde {
                                             ide_id: ide.id.clone(),
                                             path: tab.path.clone(),
-                                            line: sym.line,
+                                            line: live_line,
                                         });
                                     }
                                 }

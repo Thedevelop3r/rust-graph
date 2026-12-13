@@ -256,13 +256,13 @@ impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
                 target_type: target.clone(),
                 file_path: self.path.to_path_buf(),
                 rel_path: self.rel_path.to_owned(),
-                line: item.span().start().line,
+                line: item.impl_token.span().start().line,
                 methods: method_names,
             });
             self.symbols.push(ParsedSymbol {
                 name: format!("impl {trait_name} for {target}"),
                 kind: SymbolKind::Impl,
-                line: item.span().start().line,
+                line: item.impl_token.span().start().line,
                 is_pub: true,
                 signature: format!("impl {trait_name} for {target}"),
                 is_unsafe: item.unsafety.is_some(),
@@ -272,7 +272,7 @@ impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
             self.symbols.push(ParsedSymbol {
                 name: format!("impl {target}"),
                 kind: SymbolKind::Impl,
-                line: item.span().start().line,
+                line: item.impl_token.span().start().line,
                 is_pub: true,
                 signature: format!("impl {target}"),
                 is_unsafe: item.unsafety.is_some(),
@@ -539,6 +539,16 @@ mod tests {
         assert_eq!(parsed.trait_impls[0].trait_name, "Node");
         assert_eq!(parsed.trait_impls[0].target_type, "FileNode");
         assert!(parsed.symbols.iter().any(|s| s.name == "run"));
+    }
+
+    #[test]
+    fn sequential_parses_report_exact_one_based_lines() {
+        let f1 = "fn a() {}\n\n\nfn b() {}\n";
+        let f2 = "// comment\n// comment 2\npub fn target_fn() {}\n";
+        let p1 = parse_rust_source(Path::new("a.rs"), "a.rs".into(), "c".into(), "crate".into(), false, f1);
+        let p2 = parse_rust_source(Path::new("b.rs"), "b.rs".into(), "c".into(), "crate".into(), false, f2);
+        assert_eq!(p1.symbols.iter().find(|s| s.name == "b").unwrap().line, 4);
+        assert_eq!(p2.symbols.iter().find(|s| s.name == "target_fn").unwrap().line, 3);
     }
 
     #[test]
