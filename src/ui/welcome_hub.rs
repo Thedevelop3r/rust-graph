@@ -142,11 +142,16 @@ pub fn show_welcome_hub(
                                                             });
                                                     }
                                                 });
-                                                ui.label(
-                                                    RichText::new(proj.path.to_string_lossy())
-                                                        .small()
-                                                        .monospace()
-                                                        .color(palette.text_muted),
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(proj.path.to_string_lossy())
+                                                            .font(egui::FontId::new(
+                                                                11.5,
+                                                                egui::FontFamily::Monospace,
+                                                            ))
+                                                            .color(palette.text_muted),
+                                                    )
+                                                    .truncate(),
                                                 );
                                                 ui.label(
                                                     RichText::new(format!(

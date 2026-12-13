@@ -73,10 +73,15 @@ pub fn apply_fonts(ctx: &Context, settings: &AppSettings) {
 pub fn apply_font_sizes(ctx: &Context, settings: &AppSettings) {
     let ui = settings.ui_font_size;
     let code = settings.code_font_size;
-    ctx.style_mut(|style| {
+    let theme = if settings.theme_mode == crate::config::ThemeMode::Dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.style_mut_of(theme, |style| {
         style.text_styles.insert(
             TextStyle::Small,
-            FontId::new((ui - 2.0).max(9.5), FontFamily::Proportional),
+            FontId::new((ui - 2.0).max(10.0), FontFamily::Proportional),
         );
         style
             .text_styles

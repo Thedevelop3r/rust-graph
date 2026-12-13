@@ -288,7 +288,7 @@ pub fn show_settings_modal(
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
-        .default_height(480.0)
+        .default_height(550.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -301,99 +301,109 @@ pub fn show_settings_modal(
 
             egui::ScrollArea::vertical().show(ui, |ui| match state.tab {
                 SettingsTab::Appearance => {
-                    ui.label(RichText::new("Theme").strong());
-                    ui.horizontal(|ui| {
-                        if ui.selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme").changed() {
-                            action = Some(SettingsModalAction::Changed);
-                        }
-                        if ui.selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme").changed() {
-                            action = Some(SettingsModalAction::Changed);
-                        }
-                    });
-                    ui.add_space(10.0);
-
-                    ui.label(RichText::new("Canvas Grid Style").strong());
-                    ui.horizontal(|ui| {
-                        for g in [CanvasGridStyle::Dots, CanvasGridStyle::Lines, CanvasGridStyle::Solid] {
-                            if ui.selectable_value(&mut settings.canvas_grid_style, g, g.label()).changed() {
+                    settings_card(ui, "THEME & COLOR SYSTEM", palette, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme")
+                                .changed()
+                            {
                                 action = Some(SettingsModalAction::Changed);
                             }
-                        }
-                    });
-                    ui.add_space(10.0);
-
-                    ui.label(RichText::new("Edge Style").strong());
-                    ui.horizontal(|ui| {
-                        for e in [EdgeStyle::Bezier, EdgeStyle::Orthogonal, EdgeStyle::Straight] {
-                            if ui.selectable_value(&mut settings.edge_style, e, e.label()).changed() {
+                            if ui
+                                .selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme")
+                                .changed()
+                            {
                                 action = Some(SettingsModalAction::Changed);
                             }
-                        }
+                        });
                     });
                     ui.add_space(10.0);
 
-                    if ui.add(egui::Slider::new(&mut settings.card_corner_radius, 2.0..=16.0).text("Card Corner Radius")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.edge_thickness, 1.0..=4.0).text("Edge Thickness")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.checkbox(&mut settings.enable_glow, "Enable selection & entry glow").changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.checkbox(&mut settings.reduced_motion, "Reduced motion (instant camera jumps)").changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
+                    settings_card(ui, "CANVAS & GRAPH STYLE", palette, |ui| {
+                        ui.label(RichText::new("Background Grid").small().color(palette.text_secondary));
+                        ui.horizontal(|ui| {
+                            for g in [CanvasGridStyle::Dots, CanvasGridStyle::Lines, CanvasGridStyle::Solid] {
+                                if ui.selectable_value(&mut settings.canvas_grid_style, g, g.label()).changed() {
+                                    action = Some(SettingsModalAction::Changed);
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Connector Curve").small().color(palette.text_secondary));
+                        ui.horizontal(|ui| {
+                            for e in [EdgeStyle::Bezier, EdgeStyle::Orthogonal, EdgeStyle::Straight] {
+                                if ui.selectable_value(&mut settings.edge_style, e, e.label()).changed() {
+                                    action = Some(SettingsModalAction::Changed);
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        if ui.add(egui::Slider::new(&mut settings.card_corner_radius, 2.0..=16.0).text("Card Corner Radius")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.edge_thickness, 1.0..=4.0).text("Edge Thickness")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.checkbox(&mut settings.enable_glow, "Enable selection & entry glow").changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.checkbox(&mut settings.reduced_motion, "Reduced motion (instant camera jumps)").changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                    });
                 }
                 SettingsTab::FontsAndScales => {
-                    if ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05).text("Global UI Scale")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.ui_font_size, 10.0..=20.0).step_by(0.5).text("UI Font Size (pt)")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.code_font_size, 10.0..=24.0).step_by(0.5).text("Code Editor Font Size (pt)")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.graph_title_font_size, 10.0..=20.0).step_by(0.5).text("Graph Node Title Size (pt)")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.graph_body_font_size, 9.0..=16.0).step_by(0.5).text("Graph Node Body Size (pt)")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-                    if ui.add(egui::Slider::new(&mut settings.zoom_sensitivity, 0.5..=2.5).step_by(0.1).text("Canvas Zoom Sensitivity")).changed() {
-                        action = Some(SettingsModalAction::Changed);
-                    }
-
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Node Card Density").strong());
-                    ui.horizontal(|ui| {
-                        for d in [NodeDensity::Compact, NodeDensity::Comfortable, NodeDensity::Expanded] {
-                            if ui.selectable_value(&mut settings.node_density, d, d.label()).changed() {
-                                action = Some(SettingsModalAction::Changed);
-                            }
+                    settings_card(ui, "TYPOGRAPHY & SCALE", palette, |ui| {
+                        if ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05).text("Global UI Scale")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.ui_font_size, 10.0..=20.0).step_by(0.5).text("UI Font Size (pt)")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.code_font_size, 10.0..=24.0).step_by(0.5).text("Code Editor Font Size (pt)")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.graph_title_font_size, 10.0..=20.0).step_by(0.5).text("Graph Node Title Size (pt)")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.graph_body_font_size, 9.0..=16.0).step_by(0.5).text("Graph Node Body Size (pt)")).changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.add(egui::Slider::new(&mut settings.zoom_sensitivity, 0.5..=2.5).step_by(0.1).text("Canvas Zoom Sensitivity")).changed() {
+                            action = Some(SettingsModalAction::Changed);
                         }
                     });
 
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Custom Font Overrides (.ttf / .otf)").strong());
-                    ui.horizontal(|ui| {
-                        if ui.button("Choose UI Font...").clicked()
-                            && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                    ui.add_space(10.0);
+                    settings_card(ui, "NODE DENSITY & CUSTOM FONTS", palette, |ui| {
+                        ui.horizontal(|ui| {
+                            for d in [NodeDensity::Compact, NodeDensity::Comfortable, NodeDensity::Expanded] {
+                                if ui.selectable_value(&mut settings.node_density, d, d.label()).changed() {
+                                    action = Some(SettingsModalAction::Changed);
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Choose UI Font...").clicked()
+                                && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file()
+                            {
                                 settings.custom_ui_font_path = Some(p);
                                 action = Some(SettingsModalAction::FontsChanged);
                             }
-                        if ui.button("Choose Code Font...").clicked()
-                            && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                            if ui.button("Choose Code Font...").clicked()
+                                && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file()
+                            {
                                 settings.custom_code_font_path = Some(p);
                                 action = Some(SettingsModalAction::FontsChanged);
                             }
-                        if ui.button("Reset Visual Defaults").clicked() {
-                            settings.reset_visual_defaults();
-                            settings.custom_ui_font_path = None;
-                            settings.custom_code_font_path = None;
-                            action = Some(SettingsModalAction::FontsChanged);
-                        }
+                            if ui.button("Reset Visual Defaults").clicked() {
+                                settings.reset_visual_defaults();
+                                settings.custom_ui_font_path = None;
+                                settings.custom_code_font_path = None;
+                                action = Some(SettingsModalAction::FontsChanged);
+                            }
+                        });
                     });
                 }
                 SettingsTab::GraphAndEditor => {
@@ -540,6 +550,25 @@ pub fn show_settings_modal(
 
     state.open = is_open;
     action
+}
+
+fn settings_card(ui: &mut Ui, title: &str, palette: &ThemePalette, add_contents: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(palette.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, palette.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(title)
+                    .size(10.5)
+                    .strong()
+                    .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
+            add_contents(ui);
+        });
 }
 
 pub enum DiagDrawerAction {

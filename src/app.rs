@@ -620,13 +620,28 @@ impl RustGraphApp {
                             let _ = self.settings.save();
                         }
 
-                        if ui.button("+ Add Project").clicked()
-                            && let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.open_project(dir);
-                            }
+                        let add_btn = egui::Button::new(
+                            RichText::new("+ Add Project")
+                                .strong()
+                                .color(self.palette.accent),
+                        )
+                        .fill(self.palette.accent_soft)
+                        .stroke(Stroke::new(1.0_f32, self.palette.accent));
+                        if ui.add(add_btn).clicked()
+                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                        {
+                            self.open_project(dir);
+                        }
 
                         if self.graph.is_some() && !self.show_hub {
-                            if ui.button("Search (Ctrl+K)").clicked() {
+                            let search_btn = egui::Button::new(
+                                RichText::new("Search files, symbols...   Ctrl+K")
+                                    .size(12.0)
+                                    .color(self.palette.text_muted),
+                            )
+                            .fill(self.palette.canvas_bg)
+                            .stroke(Stroke::new(1.0_f32, self.palette.border));
+                            if ui.add(search_btn).clicked() {
                                 self.palette_state.open = true;
                             }
 
