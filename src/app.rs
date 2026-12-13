@@ -347,7 +347,11 @@ impl RustGraphApp {
     fn open_file_in_editor(&mut self, path: &Path, line: usize) {
         if line > 1 {
             self.editor_ui_state.scroll_to_line = Some(line);
+            self.editor_ui_state.highlighted_line = Some(line);
+        } else {
+            self.editor_ui_state.highlighted_line = None;
         }
+        self.editor_ui_state.highlighted_symbol = None;
         if let Some(idx) = self.editor_tabs.iter().position(|t| t.path == path) {
             self.active_editor_idx = idx;
             self.editor_tabs[idx].cursor_line = line;
@@ -1459,6 +1463,9 @@ impl eframe::App for RustGraphApp {
                                     {
                                         self.open_project(root);
                                     }
+                                }
+                                EditorAction::OpenFile { path, line } => {
+                                    self.open_file_in_editor(&path, line);
                                 }
                                 EditorAction::OpenInIde { ide_id, path, line } => {
                                     self.launch_ide_by_id(&ide_id, &path, line);

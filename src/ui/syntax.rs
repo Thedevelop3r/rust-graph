@@ -17,26 +17,69 @@ const RUST_PRIMITIVES: &[&str] = &[
 ];
 
 pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -> LayoutJob {
+    highlight_rust_code_with_highlight(code, palette, font_size, None, None)
+}
+
+pub fn highlight_rust_code_with_highlight(
+    code: &str,
+    palette: &ThemePalette,
+    font_size: f32,
+    highlight_line: Option<usize>,
+    highlight_symbol: Option<&str>,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font_id = FontId::new(font_size, FontFamily::Monospace);
     let syn = &palette.syntax;
 
+    let line_bg = egui::Color32::from_rgba_unmultiplied(
+        palette.accent.r(),
+        palette.accent.g(),
+        palette.accent.b(),
+        if palette.is_dark { 36 } else { 28 },
+    );
+    let sym_bg = egui::Color32::from_rgba_unmultiplied(
+        palette.accent.r(),
+        palette.accent.g(),
+        palette.accent.b(),
+        if palette.is_dark { 95 } else { 72 },
+    );
+
+    let sym_short = highlight_symbol.map(|s| s.rsplit("::").next().unwrap_or(s));
+
+    let make_fmt = |color: egui::Color32, line_no: usize, token: &str| {
+        let mut fmt = TextFormat::simple(font_id.clone(), color);
+        if highlight_line == Some(line_no) {
+            if sym_short.is_some_and(|s| token == s) {
+                fmt.background = sym_bg;
+            } else {
+                fmt.background = line_bg;
+            }
+        }
+        fmt
+    };
+
     let bytes = code.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+    let mut cur_line = 1usize;
 
     while i < len {
+        // Track newlines cleanly so line-based highlight stays 100% exact at every zoom
+        if bytes[i] == b'\n' {
+            job.append("\n", 0.0, TextFormat::simple(font_id.clone(), syn.plain));
+            cur_line += 1;
+            i += 1;
+            continue;
+        }
+
         // Line comment
         if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
             let start = i;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), syn.comment),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(syn.comment, cur_line, tok));
             continue;
         }
 
@@ -45,14 +88,14 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
             let start = i;
             i += 2;
             while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    cur_line += 1;
+                }
                 i += 1;
             }
             i = (i + 2).min(len);
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), syn.comment),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(syn.comment, cur_line, tok));
             continue;
         }
 
@@ -62,11 +105,8 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), syn.attribute),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(syn.attribute, cur_line, tok));
             continue;
         }
 
@@ -75,6 +115,9 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
             let start = i;
             i += 1;
             while i < len {
+                if bytes[i] == b'\n' {
+                    cur_line += 1;
+                }
                 if bytes[i] == b'\\' && i + 1 < len {
                     i += 2;
                 } else if bytes[i] == b'"' {
@@ -84,11 +127,8 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
                     i += 1;
                 }
             }
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), syn.string),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(syn.string, cur_line, tok));
             continue;
         }
 
@@ -102,25 +142,16 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
                 }
                 if i < len && bytes[i] == b'\'' {
                     i += 1;
-                    job.append(
-                        &code[start..i],
-                        0.0,
-                        TextFormat::simple(font_id.clone(), syn.string),
-                    );
+                    let tok = &code[start..i];
+                    job.append(tok, 0.0, make_fmt(syn.string, cur_line, tok));
                 } else {
-                    job.append(
-                        &code[start..i],
-                        0.0,
-                        TextFormat::simple(font_id.clone(), syn.lifetime),
-                    );
+                    let tok = &code[start..i];
+                    job.append(tok, 0.0, make_fmt(syn.lifetime, cur_line, tok));
                 }
                 continue;
             } else {
-                job.append(
-                    &code[start..i],
-                    0.0,
-                    TextFormat::simple(font_id.clone(), syn.plain),
-                );
+                let tok = &code[start..i];
+                job.append(tok, 0.0, make_fmt(syn.plain, cur_line, tok));
                 continue;
             }
         }
@@ -133,11 +164,8 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
             {
                 i += 1;
             }
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), syn.number),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(syn.number, cur_line, tok));
             continue;
         }
 
@@ -167,11 +195,8 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
             } else {
                 syn.plain
             };
-            job.append(
-                &code[start..i],
-                0.0,
-                TextFormat::simple(font_id.clone(), color),
-            );
+            let tok = &code[start..i];
+            job.append(tok, 0.0, make_fmt(color, cur_line, tok));
             continue;
         }
 
@@ -179,11 +204,8 @@ pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -
         let start = i;
         let ch = code[i..].chars().next().unwrap_or(' ');
         i += ch.len_utf8();
-        job.append(
-            &code[start..i],
-            0.0,
-            TextFormat::simple(font_id.clone(), syn.plain),
-        );
+        let tok = &code[start..i];
+        job.append(tok, 0.0, make_fmt(syn.plain, cur_line, tok));
     }
 
     job

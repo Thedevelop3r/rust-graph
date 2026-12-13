@@ -10,7 +10,7 @@ use crate::config::AppSettings;
 use crate::git::BlameLine;
 use crate::graph::ProjectGraph;
 use crate::theme::ThemePalette;
-use crate::ui::syntax::highlight_rust_code;
+use crate::ui::syntax::highlight_rust_code_with_highlight;
 
 #[derive(Debug, Clone)]
 pub struct EditorTab {
@@ -75,10 +75,13 @@ pub struct EditorUiState {
     pub goto_open: bool,
     pub goto_input: String,
     pub scroll_to_line: Option<usize>,
+    pub highlighted_line: Option<usize>,
+    pub highlighted_symbol: Option<String>,
 }
 
 pub enum EditorAction {
     Saved(PathBuf),
+    OpenFile { path: PathBuf, line: usize },
     OpenInIde { ide_id: String, path: PathBuf, line: usize },
     ViewGitHistory(String),
     FormatRequested(PathBuf),
@@ -183,14 +186,15 @@ pub fn show_code_editor(
         }
     }
 
-    // Tab strip
+    // Consistent, properly aligned file tab strip with centered × close button
     let mut close_idx = None;
     Frame::new()
         .fill(palette.panel_bg)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .inner_margin(egui::Margin::symmetric(8, 5))
+        .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 for (i, tab) in tabs.iter().enumerate() {
                     let selected = i == *active_idx;
                     let fill = if selected {
@@ -199,7 +203,7 @@ pub fn show_code_editor(
                         palette.elevated_bg
                     };
                     let stroke = if selected {
-                        Stroke::new(1.0_f32, palette.accent)
+                        Stroke::new(1.2_f32, palette.accent)
                     } else {
                         Stroke::new(1.0_f32, palette.border)
                     };
@@ -207,27 +211,46 @@ pub fn show_code_editor(
                         .fill(fill)
                         .stroke(stroke)
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui
+                            ui.set_height(20.0);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let name_resp = ui
                                     .add(
                                         egui::Label::new(
                                             RichText::new(tab.title())
                                                 .font(FontId::new(12.5, FontFamily::Monospace))
+                                                .strong()
                                                 .color(if selected {
                                                     palette.text_primary
                                                 } else {
                                                     palette.text_secondary
                                                 }),
                                         )
+                                        .selectable(false)
                                         .sense(egui::Sense::click()),
                                     )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if name_resp.clicked() {
+                                    *active_idx = i;
+                                    ui_state.highlighted_line = None;
+                                    ui_state.highlighted_symbol = None;
+                                }
+
+                                let close_btn = egui::Button::new(
+                                    RichText::new("×")
+                                        .size(13.5)
+                                        .color(palette.text_muted),
+                                )
+                                .frame(false)
+                                .min_size(egui::vec2(16.0, 16.0));
+                                if ui
+                                    .add(close_btn)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Close tab")
                                     .clicked()
                                 {
-                                    *active_idx = i;
-                                }
-                                if ui.small_button("×").clicked() {
                                     close_idx = Some(i);
                                 }
                             });
@@ -533,48 +556,61 @@ pub fn show_code_editor(
             egui::vec2(editor_w, body_h),
             Layout::top_down(Align::Min),
             |ui| {
+                // Exact zoom-proof scroll using egui's actual rendered monospace row height
+                let exact_row_h = ui.fonts(|f| {
+                    f.row_height(&FontId::new(settings.code_font_size, FontFamily::Monospace))
+                });
                 let mut scroll = egui::ScrollArea::both()
                     .id_salt(("code_scroll", &tab.rel_path))
                     .enable_scrolling(!ctrl_held);
                 if let Some(target_ln) = ui_state.scroll_to_line.take() {
-                    let row_h = settings.code_font_size * settings.code_line_height;
-                    let target_y = ((target_ln.saturating_sub(4)) as f32 * row_h).max(0.0);
+                    let line_y = (target_ln.saturating_sub(1)) as f32 * exact_row_h;
+                    let target_y = (line_y - body_h * 0.28).max(0.0);
                     scroll = scroll.vertical_scroll_offset(target_y);
                 }
 
                 scroll.show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // Tinted line number gutter with hairline separator
+                        // Tinted line number gutter with active highlighted line accent
                         if settings.show_line_numbers {
                             let line_count = tab.content.lines().count().max(1);
-                            let mut nums = String::new();
+                            let mut gutter_job = egui::text::LayoutJob::default();
+                            let g_font = FontId::new(settings.code_font_size, FontFamily::Monospace);
                             for n in 1..=line_count {
-                                nums.push_str(&format!("{n:>4} \n"));
+                                let is_hl = ui_state.highlighted_line == Some(n);
+                                let col = if is_hl {
+                                    palette.accent
+                                } else {
+                                    palette.text_muted
+                                };
+                                let mut fmt = egui::TextFormat::simple(g_font.clone(), col);
+                                if is_hl {
+                                    fmt.background = palette.accent_soft;
+                                }
+                                gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
                             }
                             Frame::new()
                                 .fill(palette.panel_bg)
                                 .inner_margin(egui::Margin::symmetric(4, 0))
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(nums)
-                                                .font(FontId::new(
-                                                    settings.code_font_size,
-                                                    FontFamily::Monospace,
-                                                ))
-                                                .color(palette.text_muted),
-                                        )
-                                        .selectable(false),
-                                    );
+                                    ui.add(egui::Label::new(gutter_job).selectable(false));
                                 });
                             ui.separator();
                         }
 
-                        // Syntax-highlighted TextEdit (respects Read-Only toggle)
+                        // Syntax-highlighted TextEdit with exact clicked line & symbol highlight
                         let code_size = settings.code_font_size;
                         let pal = *palette;
+                        let hl_line = ui_state.highlighted_line;
+                        let hl_sym = ui_state.highlighted_symbol.clone();
                         let mut layouter = move |ui: &Ui, text: &str, wrap_width: f32| {
-                            let mut job = highlight_rust_code(text, &pal, code_size);
+                            let mut job = highlight_rust_code_with_highlight(
+                                text,
+                                &pal,
+                                code_size,
+                                hl_line,
+                                hl_sym.as_deref(),
+                            );
                             if wrap_width.is_finite() {
                                 job.wrap.max_width = wrap_width;
                             }
@@ -651,7 +687,14 @@ pub fn show_code_editor(
                                 let inc = g.incoming_edges(node.id);
                                 let out = g.outgoing_edges(node.id);
 
-                                draw_file_mini_graph(ui, g, node.id, palette);
+                                if let Some(clicked_path) =
+                                    draw_file_mini_graph(ui, g, node.id, palette)
+                                {
+                                    action = Some(EditorAction::OpenFile {
+                                        path: clicked_path,
+                                        line: 1,
+                                    });
+                                }
                                 ui.add_space(8.0);
 
                                 Frame::new()
@@ -681,45 +724,86 @@ pub fn show_code_editor(
                                     });
 
                                 ui.add_space(10.0);
-                                ui.label(RichText::new("Symbols (click to jump)").strong());
+                                ui.label(RichText::new("Symbols (click to highlight & jump)").strong());
                                 ui.add_space(4.0);
                                 for sym in &node.symbols {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(sym.kind.badge())
-                                                .font(FontId::new(10.5, FontFamily::Monospace))
-                                                .color(palette.accent),
-                                        );
-                                        let btn = ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&sym.name)
-                                                    .font(FontId::new(12.0, FontFamily::Monospace))
-                                                    .color(palette.text_primary),
-                                            )
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
-                                        );
-                                        if btn.clicked() {
-                                            tab.cursor_line = sym.line;
-                                            ui_state.scroll_to_line = Some(sym.line);
-                                        }
-                                        if btn.double_clicked()
-                                            && let Some(ide) = settings.default_ide()
-                                        {
-                                            action = Some(EditorAction::OpenInIde {
-                                                ide_id: ide.id.clone(),
-                                                path: tab.path.clone(),
-                                                line: sym.line,
+                                    let is_active_sym = ui_state.highlighted_line == Some(sym.line)
+                                        && ui_state.highlighted_symbol.as_deref()
+                                            == Some(sym.name.as_str());
+                                    let row_bg = if is_active_sym {
+                                        palette.accent_soft
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    let row_resp = Frame::new()
+                                        .fill(row_bg)
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(4, 2))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(sym.kind.badge())
+                                                            .font(FontId::new(
+                                                                10.5,
+                                                                FontFamily::Monospace,
+                                                            ))
+                                                            .color(palette.accent),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&sym.name)
+                                                            .font(FontId::new(
+                                                                12.0,
+                                                                FontFamily::Monospace,
+                                                            ))
+                                                            .color(palette.text_primary),
+                                                    )
+                                                    .selectable(false)
+                                                    .truncate(),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    ":{}",
+                                                                    sym.line
+                                                                ))
+                                                                .font(FontId::new(
+                                                                    11.0,
+                                                                    FontFamily::Monospace,
+                                                                ))
+                                                                .color(palette.text_muted),
+                                                            )
+                                                            .selectable(false),
+                                                        );
+                                                    },
+                                                );
                                             });
-                                        }
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(format!(":{}", sym.line))
-                                                    .font(FontId::new(11.0, FontFamily::Monospace))
-                                                    .color(palette.text_muted),
-                                            );
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                    if row_resp.clicked() {
+                                        tab.cursor_line = sym.line;
+                                        ui_state.scroll_to_line = Some(sym.line);
+                                        ui_state.highlighted_line = Some(sym.line);
+                                        ui_state.highlighted_symbol = Some(sym.name.clone());
+                                    }
+                                    if row_resp.double_clicked()
+                                        && let Some(ide) = settings.default_ide()
+                                    {
+                                        action = Some(EditorAction::OpenInIde {
+                                            ide_id: ide.id.clone(),
+                                            path: tab.path.clone(),
+                                            line: sym.line,
                                         });
-                                    });
+                                    }
                                 }
                             } else {
                                 ui.label(
@@ -795,10 +879,15 @@ pub fn show_code_editor(
     action
 }
 
-fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, palette: &ThemePalette) {
+fn draw_file_mini_graph(
+    ui: &mut Ui,
+    graph: &ProjectGraph,
+    center_id: usize,
+    palette: &ThemePalette,
+) -> Option<PathBuf> {
     let avail_w = ui.available_width().max(220.0);
-    let height = 152.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::hover());
+    let height = 156.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::click());
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, CornerRadius::same(8), palette.canvas_bg);
@@ -809,9 +898,7 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
         egui::StrokeKind::Inside,
     );
 
-    let Some(center_node) = graph.node_by_id(center_id) else {
-        return;
-    };
+    let center_node = graph.node_by_id(center_id)?;
 
     let mut callers: Vec<usize> = graph
         .incoming_edges(center_id)
@@ -831,11 +918,22 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
     callees.dedup();
     callees.truncate(4);
 
-    let box_w = ((avail_w - 36.0) / 3.0).clamp(62.0, 92.0);
+    let box_w = ((avail_w - 36.0) / 3.0).clamp(62.0, 96.0);
     let box_h = 26.0;
     let center_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(box_w + 8.0, 32.0));
     let font = FontId::new(10.0, FontFamily::Monospace);
 
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let click_pos = if response.clicked() {
+        response.interact_pointer_pos()
+    } else {
+        None
+    };
+
+    let mut clicked_path = None;
+    let mut hovered_label: Option<String> = None;
+
+    // Left: Callers (clickable!)
     let left_x = rect.min.x + 8.0;
     let caller_step = height / (callers.len().max(1) as f32 + 1.0);
     for (idx, cid) in callers.iter().enumerate() {
@@ -847,18 +945,28 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
             egui::pos2(left_x, cy - box_h * 0.5),
             egui::vec2(box_w, box_h),
         );
+        let is_hov = hover_pos.is_some_and(|p| r.contains(p));
+        if is_hov {
+            hovered_label = Some(format!("Open {}", cn.rel_path));
+        }
+        if click_pos.is_some_and(|p| r.contains(p)) {
+            clicked_path = Some(cn.file_path.clone());
+        }
+
+        let border_col = if is_hov { palette.accent } else { palette.crate_color };
+        let fill_col = if is_hov { palette.accent_soft } else { palette.card_bg };
         painter.line_segment(
             [
                 egui::pos2(r.max.x, r.center().y),
                 egui::pos2(center_rect.min.x, center_rect.center().y),
             ],
-            Stroke::new(1.4_f32, palette.crate_color),
+            Stroke::new(if is_hov { 2.0_f32 } else { 1.4_f32 }, border_col),
         );
-        painter.rect_filled(r, CornerRadius::same(5), palette.card_bg);
+        painter.rect_filled(r, CornerRadius::same(5), fill_col);
         painter.rect_stroke(
             r,
             CornerRadius::same(5),
-            Stroke::new(1.0_f32, palette.crate_color),
+            Stroke::new(if is_hov { 1.6_f32 } else { 1.0_f32 }, border_col),
             egui::StrokeKind::Inside,
         );
         let short = cn.rel_path.rsplit('/').next().unwrap_or(&cn.rel_path);
@@ -867,10 +975,11 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
             egui::Align2::CENTER_CENTER,
             short,
             font.clone(),
-            palette.text_secondary,
+            if is_hov { palette.text_primary } else { palette.text_secondary },
         );
     }
 
+    // Right: Callees (clickable!)
     let right_x = rect.max.x - box_w - 8.0;
     let callee_step = height / (callees.len().max(1) as f32 + 1.0);
     for (idx, tid) in callees.iter().enumerate() {
@@ -882,18 +991,28 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
             egui::pos2(right_x, cy - box_h * 0.5),
             egui::vec2(box_w, box_h),
         );
+        let is_hov = hover_pos.is_some_and(|p| r.contains(p));
+        if is_hov {
+            hovered_label = Some(format!("Open {}", tn.rel_path));
+        }
+        if click_pos.is_some_and(|p| r.contains(p)) {
+            clicked_path = Some(tn.file_path.clone());
+        }
+
+        let border_col = if is_hov { palette.accent } else { palette.fn_color };
+        let fill_col = if is_hov { palette.accent_soft } else { palette.card_bg };
         painter.line_segment(
             [
                 egui::pos2(center_rect.max.x, center_rect.center().y),
                 egui::pos2(r.min.x, r.center().y),
             ],
-            Stroke::new(1.4_f32, palette.fn_color),
+            Stroke::new(if is_hov { 2.0_f32 } else { 1.4_f32 }, border_col),
         );
-        painter.rect_filled(r, CornerRadius::same(5), palette.card_bg);
+        painter.rect_filled(r, CornerRadius::same(5), fill_col);
         painter.rect_stroke(
             r,
             CornerRadius::same(5),
-            Stroke::new(1.0_f32, palette.fn_color),
+            Stroke::new(if is_hov { 1.6_f32 } else { 1.0_f32 }, border_col),
             egui::StrokeKind::Inside,
         );
         let short = tn.rel_path.rsplit('/').next().unwrap_or(&tn.rel_path);
@@ -902,10 +1021,16 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
             egui::Align2::CENTER_CENTER,
             short,
             font.clone(),
-            palette.text_secondary,
+            if is_hov { palette.text_primary } else { palette.text_secondary },
         );
     }
 
+    if let Some(tip) = hovered_label {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        response.on_hover_text(tip);
+    }
+
+    // Center active file card
     painter.rect_filled(center_rect, CornerRadius::same(6), palette.card_header_bg);
     painter.rect_stroke(
         center_rect,
@@ -925,4 +1050,6 @@ fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, pal
         FontId::new(10.5, FontFamily::Monospace),
         palette.text_primary,
     );
+
+    clicked_path
 }
