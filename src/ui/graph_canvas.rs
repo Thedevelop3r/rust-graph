@@ -11,9 +11,12 @@ use crate::config::{AppSettings, CanvasGridStyle, EdgeStyle};
 use crate::git::{FileDiffStats, GitFileStatus};
 use crate::graph::{BlastRadius, EdgeKind, GraphAudit, NodeKind, ProjectGraph};
 use crate::theme::ThemePalette;
+use crate::ui::graph_views::{AltViewsState, GraphViewMode, show_alt_graph_view};
 
 #[derive(Debug, Clone, Default)]
 pub struct GraphOverlayState {
+    pub view_mode: GraphViewMode,
+    pub alt_views: AltViewsState,
     pub blast_radius_active: bool,
     pub blast_radius: Option<BlastRadius>,
     pub git_heatmap_active: bool,
@@ -21,7 +24,6 @@ pub struct GraphOverlayState {
     pub audit_complexity: bool,
     pub audit_cycles: bool,
     pub audit_orphans: bool,
-    pub traits_view: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -193,16 +195,37 @@ pub fn show_graph_canvas(
         }
     }
 
-    // Trait <-> Impl dedicated view
-    if overlays.traits_view {
+    // Dispatch alternate human-readable visualization modes
+    if overlays.view_mode == GraphViewMode::Traits {
         draw_traits_view(&painter, rect, graph, camera, settings, palette);
-        // Allow pan on traits view
         if response.dragged() {
             camera.pan += response.drag_delta();
         }
-        draw_overlay_bar(ui, rect, overlays, settings, palette, &mut action);
+        draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
         draw_zoom_controls(ui, rect, camera, graph, settings, palette);
         return action;
+    }
+
+    if overlays.view_mode != GraphViewMode::Architecture {
+        let mode = overlays.view_mode;
+        let alt_action = show_alt_graph_view(
+            ui,
+            rect,
+            &response,
+            mode,
+            graph,
+            camera,
+            selected_node,
+            &mut overlays.alt_views,
+            git_heatmap,
+            settings,
+            palette,
+        );
+        draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
+        if !matches!(mode, GraphViewMode::Treemap | GraphViewMode::RadialChord) {
+            draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+        }
+        return alt_action.or(action);
     }
 
     // Precompute diagnostic counts per rel_path
@@ -718,8 +741,8 @@ pub fn show_graph_canvas(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
-    // Floating top overlay pills
-    draw_overlay_bar(ui, rect, overlays, settings, palette, &mut action);
+    // Floating top overlay & visualization mode bar
+    draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
 
     // Floating minimap & zoom controls
     draw_minimap(ui, &painter, rect, graph, camera, card_w, palette);
@@ -939,12 +962,13 @@ fn draw_overlay_bar(
     ui: &mut Ui,
     rect: Rect,
     overlays: &mut GraphOverlayState,
+    camera: &mut CanvasCamera,
     _settings: &AppSettings,
     palette: &ThemePalette,
     action: &mut Option<CanvasAction>,
 ) {
     egui::Area::new(egui::Id::new("canvas_overlay_bar"))
-        .fixed_pos(rect.min + Vec2::new(14.0, 12.0))
+        .fixed_pos(rect.min + Vec2::new(14.0, 10.0))
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
                 .fill(palette.panel_bg)
@@ -952,25 +976,66 @@ fn draw_overlay_bar(
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.toggle_value(&mut overlays.git_heatmap_active, "Git Heatmap");
-                        ui.toggle_value(&mut overlays.audit_unsafe, "unsafe");
-                        ui.toggle_value(&mut overlays.audit_complexity, "Complexity");
-                        ui.toggle_value(&mut overlays.audit_cycles, "Cycles");
-                        ui.toggle_value(&mut overlays.audit_orphans, "Unused");
-                        ui.separator();
-                        ui.toggle_value(&mut overlays.traits_view, "Trait ↔ Impl");
-                        if overlays.blast_radius_active
-                            && ui
-                                .button(egui::RichText::new("Reset Focus ×").color(palette.accent))
+                    ui.vertical(|ui| {
+                        // Row 1: Human-Readable Visualization Mode Switcher
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("View:")
+                                    .small()
+                                    .strong()
+                                    .color(palette.text_muted),
+                            );
+                            for &mode in GraphViewMode::all() {
+                                let active = overlays.view_mode == mode;
+                                if ui
+                                    .selectable_label(active, mode.label())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                    && !active
+                                {
+                                    overlays.view_mode = mode;
+                                    camera.pan = Vec2::new(18.0, 20.0);
+                                    camera.zoom = 0.92;
+                                    camera.target_pan = None;
+                                    camera.target_zoom = None;
+                                }
+                            }
+                            ui.separator();
+                            if ui
+                                .button("Export ↗")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
-                                overlays.blast_radius_active = false;
-                                overlays.blast_radius = None;
+                                *action = Some(CanvasAction::OpenExportModal);
                             }
-                        ui.separator();
-                        if ui.button("Export ↗").clicked() {
-                            *action = Some(CanvasAction::OpenExportModal);
+                        });
+
+                        // Row 2: Architecture Overlays (only shown in Architecture mode)
+                        if overlays.view_mode == GraphViewMode::Architecture {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Overlays:")
+                                        .small()
+                                        .color(palette.text_muted),
+                                );
+                                ui.toggle_value(&mut overlays.git_heatmap_active, "Git Heatmap");
+                                ui.toggle_value(&mut overlays.audit_unsafe, "unsafe");
+                                ui.toggle_value(&mut overlays.audit_complexity, "Complexity");
+                                ui.toggle_value(&mut overlays.audit_cycles, "Cycles");
+                                ui.toggle_value(&mut overlays.audit_orphans, "Unused");
+                                if overlays.blast_radius_active
+                                    && ui
+                                        .button(
+                                            egui::RichText::new("Reset Focus ×")
+                                                .color(palette.accent),
+                                        )
+                                        .clicked()
+                                {
+                                    overlays.blast_radius_active = false;
+                                    overlays.blast_radius = None;
+                                }
+                            });
                         }
                     });
                 });

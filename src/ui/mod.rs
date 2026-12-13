@@ -3,6 +3,7 @@ pub mod components;
 pub mod crates_view;
 pub mod git_history_view;
 pub mod graph_canvas;
+pub mod graph_views;
 pub mod modals;
 pub mod syntax;
 pub mod welcome_hub;
