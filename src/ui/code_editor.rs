@@ -216,7 +216,7 @@ pub fn show_code_editor(
                     let save_label = if tab.is_dirty() {
                         RichText::new("Save (Ctrl+S)").strong().color(Color32::WHITE)
                     } else {
-                        RichText::new("Saved ✓").color(palette.success)
+                        RichText::new("Saved").strong().color(palette.success)
                     };
                     let save_btn = if tab.is_dirty() {
                         egui::Button::new(save_label).fill(palette.accent)
@@ -290,13 +290,16 @@ pub fn show_code_editor(
     }
 
     // Main split body: Editor on left + Optional Live Symbol Outline on right
-    let split_w = if *show_split_outline { 280.0 } else { 0.0 };
-    let editor_w = (ui.available_width() - split_w - 8.0).max(260.0);
+    let split_w = if *show_split_outline { 300.0 } else { 0.0 };
+    let editor_w = (ui.available_width() - split_w - 14.0).max(260.0);
     let body_h = (ui.available_height() - 28.0).max(160.0);
 
     ui.horizontal_top(|ui| {
         // Editor pane
-        ui.allocate_ui(egui::vec2(editor_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(editor_w, body_h),
+            Layout::top_down(Align::Min),
+            |ui| {
             egui::ScrollArea::both()
                 .id_salt(("code_scroll", &tab.rel_path))
                 .show(ui, |ui| {
@@ -388,7 +391,11 @@ pub fn show_code_editor(
         // Right split outline & mini connections
         if *show_split_outline {
             ui.separator();
-            ui.allocate_ui(egui::vec2(split_w - 8.0, body_h), |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(split_w - 14.0, body_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_max_width(split_w - 16.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(
                         RichText::new("FILE SYMBOLS & CONNECTIONS")

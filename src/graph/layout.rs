@@ -52,16 +52,23 @@ fn layout_hierarchical(graph: &mut ProjectGraph, card_width: f32) {
         columns.entry(d.unwrap_or(1)).or_default().push(i);
     }
 
-    let col_gap = card_width + 120.0;
+    // Wrap tall columns into neat sub-columns so large workspaces stay balanced in 2D
+    let max_per_col = 10usize;
+    let col_gap = card_width + 110.0;
     let row_gap = 215.0;
+    let mut x_col = 0usize;
 
-    for (col_idx, (_d, ids)) in columns.into_iter().enumerate() {
-        let total_h = (ids.len().saturating_sub(1)) as f32 * row_gap;
-        let start_y = -total_h * 0.5;
-        for (row_idx, id) in ids.into_iter().enumerate() {
-            if !graph.nodes[id].pinned {
-                graph.nodes[id].pos = Pos2::new(col_idx as f32 * col_gap, start_y + row_idx as f32 * row_gap);
+    for (_d, ids) in columns {
+        for chunk in ids.chunks(max_per_col) {
+            let total_h = (chunk.len().saturating_sub(1)) as f32 * row_gap;
+            let start_y = -total_h * 0.5;
+            for (row_idx, &id) in chunk.iter().enumerate() {
+                if !graph.nodes[id].pinned {
+                    graph.nodes[id].pos =
+                        Pos2::new(x_col as f32 * col_gap, start_y + row_idx as f32 * row_gap);
+                }
             }
+            x_col += 1;
         }
     }
 }
@@ -75,46 +82,72 @@ fn layout_layered_crates(graph: &mut ProjectGraph, card_width: f32) {
             .push(node.id);
     }
 
-    let col_gap = card_width + 90.0;
+    let col_gap = card_width + 75.0;
     let row_gap = 215.0;
-    let mut y_cursor = 0.0f32;
+    let cluster_gap_x = 180.0;
+    let cluster_gap_y = 160.0;
+    let clusters_per_row = ((by_crate.len() as f32).sqrt().ceil() as usize).clamp(1, 4);
 
-    for (_crate_name, ids) in by_crate {
+    let mut cur_x = 0.0f32;
+    let mut cur_y = 0.0f32;
+    let mut row_max_h = 0.0f32;
+
+    for (cluster_idx, (_crate_name, ids)) in by_crate.into_iter().enumerate() {
+        if cluster_idx > 0 && cluster_idx % clusters_per_row == 0 {
+            cur_x = 0.0;
+            cur_y += row_max_h + cluster_gap_y;
+            row_max_h = 0.0;
+        }
+
         let per_row = ((ids.len() as f32).sqrt().ceil() as usize).clamp(2, 5);
         for (idx, id) in ids.iter().enumerate() {
             let col = idx % per_row;
             let row = idx / per_row;
             if !graph.nodes[*id].pinned {
-                graph.nodes[*id].pos = Pos2::new(col as f32 * col_gap, y_cursor + row as f32 * row_gap);
+                graph.nodes[*id].pos = Pos2::new(
+                    cur_x + col as f32 * col_gap,
+                    cur_y + row as f32 * row_gap,
+                );
             }
         }
         let rows = ids.len().div_ceil(per_row);
-        y_cursor += rows as f32 * row_gap + 120.0;
+        let cluster_w = per_row as f32 * col_gap;
+        let cluster_h = rows as f32 * row_gap;
+        cur_x += cluster_w + cluster_gap_x;
+        row_max_h = row_max_h.max(cluster_h);
     }
 }
 
 fn layout_force_directed(graph: &mut ProjectGraph, card_width: f32) {
-    // Seed with hierarchical layout so force relaxation starts cleanly
-    layout_hierarchical(graph, card_width);
-
     let n = graph.nodes.len();
     if n <= 1 {
         return;
     }
 
+    // Seed on a clean 2D Golden-Angle spiral so large graphs never collapse into a 1D stripe
+    let golden_angle = 2.399_963_2_f32;
+    let spacing = (card_width + 90.0) * 0.72;
     let mut positions: Vec<[f32; 2]> = graph
         .nodes
         .iter()
-        .map(|node| [node.pos.x, node.pos.y])
+        .enumerate()
+        .map(|(i, node)| {
+            if node.pinned {
+                [node.pos.x, node.pos.y]
+            } else {
+                let r = spacing * ((i as f32 + 1.0).sqrt());
+                let theta = i as f32 * golden_angle;
+                [r * theta.cos() * 1.25, r * theta.sin()]
+            }
+        })
         .collect();
     let pinned: Vec<bool> = graph.nodes.iter().map(|node| node.pinned).collect();
 
     let ideal_len = card_width + 130.0;
-    let repulsion = ideal_len * ideal_len * 0.9;
-    let attraction = 0.06;
-    let iterations = if n > 120 { 35 } else { 70 };
+    let repulsion = ideal_len * ideal_len * 0.85;
+    let attraction = 0.045;
+    let iterations = if n > 150 { 30 } else { 65 };
 
-    // Deduplicate undirected pairs for spring forces
     let mut unique_edges: HashMap<(usize, usize), ()> = HashMap::new();
     for e in &graph.edges {
         if e.from < n && e.to < n && e.from != e.to {
@@ -129,14 +162,14 @@ fn layout_force_directed(graph: &mut ProjectGraph, card_width: f32) {
     let edges: Vec<(usize, usize)> = unique_edges.into_keys().collect();
 
     for iter in 0..iterations {
-        let temp = (1.0 - iter as f32 / iterations as f32) * 38.0 + 4.0;
+        let temp = (1.0 - iter as f32 / iterations as f32) * 42.0 + 4.0;
         let mut disp = vec![[0.0f32; 2]; n];
 
         for i in 0..n {
             for j in (i + 1)..n {
                 let dx = positions[i][0] - positions[j][0];
                 let dy = positions[i][1] - positions[j][1];
-                let dist_sq = (dx * dx + dy * dy).max(16.0);
+                let dist_sq = (dx * dx + dy * dy).max(25.0);
                 let dist = dist_sq.sqrt();
                 let force = repulsion / dist_sq;
                 let fx = (dx / dist) * force;
@@ -171,6 +204,44 @@ fn layout_force_directed(graph: &mut ProjectGraph, card_width: f32) {
                 positions[i][0] += (disp[i][0] / mag) * step;
                 positions[i][1] += (disp[i][1] / mag) * step;
             }
+        }
+    }
+
+    // AABB overlap resolution pass so cards never stack on top of each other
+    let min_dx = card_width + 44.0;
+    let min_dy = 170.0;
+    for _ in 0..16 {
+        let mut moved = false;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = positions[j][0] - positions[i][0];
+                let dy = positions[j][1] - positions[i][1];
+                let ox = min_dx - dx.abs();
+                let oy = min_dy - dy.abs();
+                if ox > 0.0 && oy > 0.0 {
+                    moved = true;
+                    if ox < oy {
+                        let push = ox * 0.52 * if dx >= 0.0 { 1.0 } else { -1.0 };
+                        if !pinned[i] {
+                            positions[i][0] -= push;
+                        }
+                        if !pinned[j] {
+                            positions[j][0] += push;
+                        }
+                    } else {
+                        let push = oy * 0.52 * if dy >= 0.0 { 1.0 } else { -1.0 };
+                        if !pinned[i] {
+                            positions[i][1] -= push;
+                        }
+                        if !pinned[j] {
+                            positions[j][1] += push;
+                        }
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
         }
     }
 

@@ -76,7 +76,10 @@ pub fn show_crates_view(
 
     ui.horizontal_top(|ui| {
         // Left sidebar: Search, Filters & Crate list
-        ui.allocate_ui(egui::vec2(left_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, body_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
             let ws_count = graph.crates.iter().filter(|c| c.is_workspace_member).count();
             let ext_count = graph.crates.len().saturating_sub(ws_count);
 
@@ -143,7 +146,10 @@ pub fn show_crates_view(
         ui.separator();
 
         // Center: Layered Visual Crate Dependency Graph with Directional Arrows
-        ui.allocate_ui(egui::vec2(center_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(center_w, body_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
             egui::ScrollArea::both()
                 .id_salt("crates_canvas_scroll")
                 .show(ui, |ui| {
@@ -447,7 +453,10 @@ pub fn show_crates_view(
         ui.separator();
 
         // Right Inspector: Crate Details, Actions, Feature Flags & Reverse Dependencies
-        ui.allocate_ui(egui::vec2(right_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, body_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("crate_inspector_scroll")
                 .show(ui, |ui| {
@@ -547,7 +556,7 @@ pub fn show_crates_view(
                             if !state.show_dev && d.kind != DepKind::Normal {
                                 continue;
                             }
-                            ui.horizontal_wrapped(|ui| {
+                            ui.horizontal(|ui| {
                                 if ui
                                     .add(
                                         egui::Label::new(
@@ -568,22 +577,27 @@ pub fn show_crates_view(
                                         .monospace()
                                         .color(palette.text_muted),
                                 );
-                                for feat in d.features.iter().take(3) {
-                                    Frame::new()
-                                        .fill(palette.elevated_bg)
-                                        .stroke(Stroke::new(1.0_f32, palette.border))
-                                        .corner_radius(CornerRadius::same(4))
-                                        .inner_margin(egui::Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(feat)
-                                                    .small()
-                                                    .monospace()
-                                                    .color(palette.crate_color),
-                                            );
-                                        });
-                                }
                             });
+                            if !d.features.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(10.0);
+                                    for feat in d.features.iter().take(4) {
+                                        Frame::new()
+                                            .fill(palette.elevated_bg)
+                                            .stroke(Stroke::new(1.0_f32, palette.border))
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(feat)
+                                                        .small()
+                                                        .monospace()
+                                                        .color(palette.crate_color),
+                                                );
+                                            });
+                                    }
+                                });
+                            }
                         }
 
                         ui.add_space(10.0);

@@ -118,7 +118,10 @@ pub fn show_git_history_view(
 
     ui.horizontal_top(|ui| {
         // Left: Commit Timeline with branch graph lane
-        ui.allocate_ui(egui::vec2(left_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, body_h),
+            Layout::top_down(Align::Min),
+            |ui| {
             let header = match state.scope {
                 GitHistoryScope::RepoLog => "REPOSITORY COMMIT TIMELINE".to_owned(),
                 GitHistoryScope::SingleFile => format!(
@@ -193,39 +196,48 @@ pub fn show_git_history_view(
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(10.0)
                                 .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        Frame::new()
-                                            .fill(palette.elevated_bg)
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(egui::Margin::symmetric(5, 1))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(&c.short_oid)
-                                                        .monospace()
-                                                        .strong()
-                                                        .size(11.0)
-                                                        .color(palette.accent),
-                                                );
-                                            });
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(&c.relative_time)
-                                                    .small()
-                                                    .color(palette.text_muted),
+                                    ui.set_min_width((left_w - 56.0).max(220.0));
+                                    ui.set_max_width((left_w - 56.0).max(220.0));
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            Frame::new()
+                                                .fill(palette.elevated_bg)
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(&c.short_oid)
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(11.0)
+                                                            .color(palette.accent),
+                                                    );
+                                                });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(&c.relative_time)
+                                                            .small()
+                                                            .color(palette.text_muted),
+                                                    );
+                                                },
                                             );
                                         });
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&c.message)
+                                                    .strong()
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.label(
+                                            RichText::new(&c.author)
+                                                .small()
+                                                .color(palette.text_secondary),
+                                        );
                                     });
-                                    ui.label(
-                                        RichText::new(&c.message)
-                                            .strong()
-                                            .color(palette.text_primary),
-                                    );
-                                    ui.label(
-                                        RichText::new(&c.author)
-                                            .small()
-                                            .color(palette.text_secondary),
-                                    );
                                 })
                                 .response
                                 .interact(egui::Sense::click());
@@ -245,7 +257,10 @@ pub fn show_git_history_view(
         ui.separator();
 
         // Right: Scrubber, Changed Files in Commit, & Syntax-Highlighted Diff Viewer
-        ui.allocate_ui(egui::vec2(right_w, body_h), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(right_w, body_h),
+            Layout::top_down(Align::Min),
+            |ui| {
             let total = state.commits.len();
             let cur_commit = &state.commits[state.selected_idx.min(total - 1)];
 
@@ -505,7 +520,7 @@ pub fn show_git_history_view(
                             }
                         }
                         DiffViewMode::SideBySide => {
-                            let half = (right_w * 0.48).max(160.0);
+                            let half = (right_w * 0.48 - 6.0).max(160.0);
                             for row in &state.diff_rows {
                                 let (bg_l, bg_r) = match row.kind {
                                     DiffRowKind::Equal => {
@@ -525,27 +540,33 @@ pub fn show_git_history_view(
                                     Frame::new().fill(bg_l).show(ui, |ui| {
                                         ui.set_min_width(half);
                                         ui.set_max_width(half);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:>4}  {}",
-                                                fmt_opt(row.old_line),
-                                                row.old_text
-                                            ))
-                                            .monospace()
-                                            .size(settings.code_font_size - 1.0),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{:>4}  {}",
+                                                    fmt_opt(row.old_line),
+                                                    row.old_text
+                                                ))
+                                                .monospace()
+                                                .size(settings.code_font_size - 1.0),
+                                            )
+                                            .truncate(),
                                         );
                                     });
                                     Frame::new().fill(bg_r).show(ui, |ui| {
                                         ui.set_min_width(half);
                                         ui.set_max_width(half);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:>4}  {}",
-                                                fmt_opt(row.new_line),
-                                                row.new_text
-                                            ))
-                                            .monospace()
-                                            .size(settings.code_font_size - 1.0),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{:>4}  {}",
+                                                    fmt_opt(row.new_line),
+                                                    row.new_text
+                                                ))
+                                                .monospace()
+                                                .size(settings.code_font_size - 1.0),
+                                            )
+                                            .truncate(),
                                         );
                                     });
                                 });

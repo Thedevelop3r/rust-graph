@@ -313,8 +313,10 @@ pub fn show_graph_canvas(
         }
     }
 
-    // Draw edges
+    // Draw edges (adapt opacity for large graphs so dense repos stay crisp and readable)
     let rect_map: HashMap<usize, Rect> = node_rects.iter().copied().collect();
+    let is_dense_graph = graph.edges.len() > 100;
+    let active_focus_node = hovered_node.or(*selected_node);
     for edge in &graph.edges {
         let (Some(&r_from), Some(&r_to)) = (rect_map.get(&edge.from), rect_map.get(&edge.to))
         else {
@@ -325,7 +327,16 @@ pub fn show_graph_canvas(
         }
 
         let is_cycle = overlays.audit_cycles && audit.cyclic_edges.contains(&(edge.from, edge.to));
-        let mut alpha = 0.72f32;
+        let touches_active = active_focus_node
+            .map(|nid| edge.from == nid || edge.to == nid)
+            .unwrap_or(false);
+        let mut alpha = if touches_active {
+            0.95f32
+        } else if is_dense_graph {
+            0.16f32
+        } else {
+            0.70f32
+        };
         let mut color = match edge.kind {
             EdgeKind::ModuleDecl => palette.accent,
             EdgeKind::Import => palette.crate_color,
@@ -559,41 +570,51 @@ pub fn show_graph_canvas(
         // Clip interior text to the node card so labels never bleed outside borders
         let card_painter = painter.with_clip_rect(nrect.intersect(rect));
 
-        // Colored badge pill + filename
+        // Colored badge pill + filename (hide pill at very low zoom so text stays crisp and never collides)
         let pad_x = 10.0 * camera.zoom;
-        let badge_text = node.kind.badge();
-        let badge_w = (badge_text.len() as f32 * 6.4 + 10.0) * camera.zoom;
-        let badge_h = (17.0 * camera.zoom).clamp(10.0, 22.0);
-        let badge_rect = Rect::from_min_size(
-            Pos2::new(nrect.min.x + pad_x, header_rect.center().y - badge_h * 0.5),
-            Vec2::new(badge_w, badge_h),
-        );
-        let badge_bg = match node.kind {
-            NodeKind::Entry => palette.entry_color,
-            NodeKind::Crate => palette.crate_color,
-            NodeKind::Module => palette.module_color,
-            NodeKind::File => palette.elevated_bg,
-        };
-        let badge_fg = if node.kind == NodeKind::File {
-            palette.text_secondary
+        if camera.zoom >= 0.42 {
+            let badge_text = node.kind.badge();
+            let badge_w = (badge_text.len() as f32 * 6.4 + 10.0) * camera.zoom;
+            let badge_h = (17.0 * camera.zoom).clamp(10.0, 22.0);
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(nrect.min.x + pad_x, header_rect.center().y - badge_h * 0.5),
+                Vec2::new(badge_w, badge_h),
+            );
+            let badge_bg = match node.kind {
+                NodeKind::Entry => palette.entry_color,
+                NodeKind::Crate => palette.crate_color,
+                NodeKind::Module => palette.module_color,
+                NodeKind::File => palette.elevated_bg,
+            };
+            let badge_fg = if node.kind == NodeKind::File {
+                palette.text_secondary
+            } else {
+                Color32::WHITE
+            };
+            card_painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
+            card_painter.text(
+                badge_rect.center(),
+                Align2::CENTER_CENTER,
+                badge_text,
+                badge_font,
+                badge_fg,
+            );
+            card_painter.text(
+                Pos2::new(badge_rect.max.x + 8.0 * camera.zoom, header_rect.center().y),
+                Align2::LEFT_CENTER,
+                short_filename(&node.title),
+                title_font,
+                title_col,
+            );
         } else {
-            Color32::WHITE
-        };
-        card_painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
-        card_painter.text(
-            badge_rect.center(),
-            Align2::CENTER_CENTER,
-            badge_text,
-            badge_font,
-            badge_fg,
-        );
-        card_painter.text(
-            Pos2::new(badge_rect.max.x + 8.0 * camera.zoom, header_rect.center().y),
-            Align2::LEFT_CENTER,
-            short_filename(&node.title),
-            title_font,
-            title_col,
-        );
+            card_painter.text(
+                Pos2::new(nrect.min.x + pad_x.max(4.0), header_rect.center().y),
+                Align2::LEFT_CENTER,
+                short_filename(&node.title),
+                title_font,
+                title_col,
+            );
+        }
 
         // Subtitle & Metrics row
         let sub_y = header_rect.max.y + 14.0 * camera.zoom;
