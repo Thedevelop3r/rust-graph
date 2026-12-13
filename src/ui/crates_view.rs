@@ -6,9 +6,17 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 
+use crate::cargo_diag::CargoRunKind;
+use crate::config::AppSettings;
 use crate::graph::ProjectGraph;
 use crate::parser::DepKind;
 use crate::theme::ThemePalette;
+
+#[derive(Debug, Clone)]
+pub struct CrateContextMenu {
+    pub crate_name: String,
+    pub screen_pos: Pos2,
+}
 
 #[derive(Debug, Clone)]
 pub struct CratesViewState {
@@ -17,6 +25,7 @@ pub struct CratesViewState {
     pub show_dev: bool,
     pub search_query: String,
     pub selected_crate: Option<String>,
+    pub context_menu: Option<CrateContextMenu>,
 }
 
 impl Default for CratesViewState {
@@ -27,20 +36,29 @@ impl Default for CratesViewState {
             show_dev: true,
             search_query: String::new(),
             selected_crate: None,
+            context_menu: None,
         }
     }
 }
 
 pub enum CratesAction {
     OpenManifestInEditor(PathBuf),
-    OpenManifestInIde(PathBuf),
+    OpenManifestInIde { ide_id: String, path: PathBuf },
+    OpenManifestInDefaultIde(PathBuf),
     JumpToCrateOnGraph(String),
+    RunCargoForCrate { kind: CargoRunKind, crate_name: String },
+    ViewManifestGitHistory(PathBuf),
+    RevealCrateFolder(PathBuf),
+    CopyText(String),
+    OpenUrl(String),
+    ConfigureIdes,
 }
 
 pub fn show_crates_view(
     ui: &mut Ui,
     graph: &ProjectGraph,
     state: &mut CratesViewState,
+    settings: &AppSettings,
     palette: &ThemePalette,
 ) -> Option<CratesAction> {
     let mut action = None;
@@ -351,12 +369,13 @@ pub fn show_crates_view(
                         }
                     }
 
-                    // Draw cards & handle click selection
-                    let click_pos = if response.clicked() {
+                    // Draw cards & handle click selection + floating options menu
+                    let click_pos = if response.clicked() || response.secondary_clicked() {
                         response.interact_pointer_pos()
                     } else {
                         None
                     };
+                    let mut clicked_any_card = false;
 
                     for k in ws_crates.iter().chain(ext_crates.iter()) {
                         let Some(&r) = card_rects.get(k.name.as_str()) else {
@@ -365,7 +384,12 @@ pub fn show_crates_view(
                         if let Some(pos) = click_pos
                             && r.contains(pos)
                         {
+                            clicked_any_card = true;
                             state.selected_crate = Some(k.name.clone());
+                            state.context_menu = Some(CrateContextMenu {
+                                crate_name: k.name.clone(),
+                                screen_pos: pos + Vec2::new(8.0, 6.0),
+                            });
                         }
                         let sel = state.selected_crate.as_deref() == Some(k.name.as_str());
                         let stroke_col = if sel {
@@ -447,6 +471,10 @@ pub fn show_crates_view(
                             }
                         }
                     }
+
+                    if click_pos.is_some() && !clicked_any_card {
+                        state.context_menu = None;
+                    }
                 });
         });
 
@@ -513,7 +541,7 @@ pub fn show_crates_view(
                                         ));
                                     }
                                     if ui.button("Open in IDE").clicked() {
-                                        action = Some(CratesAction::OpenManifestInIde(
+                                        action = Some(CratesAction::OpenManifestInDefaultIde(
                                             k.manifest_path.clone(),
                                         ));
                                     }
@@ -629,6 +657,168 @@ pub fn show_crates_view(
                 });
         });
     });
+
+    // Floating Left/Right-Click Crate Options Menu
+    if let Some(menu) = state.context_menu.clone()
+        && let Some(k) = graph.crates.iter().find(|c| c.name == menu.crate_name)
+    {
+        let mut close_menu = false;
+        egui::Area::new(egui::Id::new("crate_context_menu"))
+            .fixed_pos(menu.screen_pos)
+            .constrain_to(ui.ctx().screen_rect())
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(palette.elevated_bg)
+                    .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(230.0);
+                        ui.label(
+                            RichText::new(format!("{}  v{}", k.name, k.version))
+                                .strong()
+                                .monospace()
+                                .color(if k.is_workspace_member {
+                                    palette.entry_color
+                                } else {
+                                    palette.crate_color
+                                }),
+                        );
+                        ui.separator();
+
+                        if k.is_workspace_member {
+                            if k.manifest_path.exists() {
+                                ui.menu_button(
+                                    RichText::new("Open Cargo.toml With  ▶")
+                                        .strong()
+                                        .color(palette.accent),
+                                    |ui| {
+                                        ui.set_min_width(200.0);
+                                        if settings.external_ides.is_empty() {
+                                            ui.label("No external IDEs detected");
+                                        } else {
+                                            for ide in &settings.external_ides {
+                                                let lbl = if ide.is_default {
+                                                    format!("{}  (Default)", ide.name)
+                                                } else {
+                                                    ide.name.clone()
+                                                };
+                                                if ui.button(lbl).clicked() {
+                                                    action = Some(CratesAction::OpenManifestInIde {
+                                                        ide_id: ide.id.clone(),
+                                                        path: k.manifest_path.clone(),
+                                                    });
+                                                    close_menu = true;
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("Configure / Add IDE...").clicked() {
+                                            action = Some(CratesAction::ConfigureIdes);
+                                            close_menu = true;
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
+                                if ui.button("Open Cargo.toml in Built-in Editor").clicked() {
+                                    action = Some(CratesAction::OpenManifestInEditor(
+                                        k.manifest_path.clone(),
+                                    ));
+                                    close_menu = true;
+                                }
+                                if ui.button("View Cargo.toml Git History").clicked() {
+                                    action = Some(CratesAction::ViewManifestGitHistory(
+                                        k.manifest_path.clone(),
+                                    ));
+                                    close_menu = true;
+                                }
+                                ui.separator();
+                            }
+
+                            if ui.button("Focus Crate on Architecture Graph").clicked() {
+                                action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
+                                close_menu = true;
+                            }
+                            ui.separator();
+                            if ui.button(format!("▶ cargo check -p {}", k.name)).clicked() {
+                                action = Some(CratesAction::RunCargoForCrate {
+                                    kind: CargoRunKind::Check,
+                                    crate_name: k.name.clone(),
+                                });
+                                close_menu = true;
+                            }
+                            if ui.button(format!("▶ cargo clippy -p {}", k.name)).clicked() {
+                                action = Some(CratesAction::RunCargoForCrate {
+                                    kind: CargoRunKind::Clippy,
+                                    crate_name: k.name.clone(),
+                                });
+                                close_menu = true;
+                            }
+                            if ui.button(format!("▶ cargo test -p {}", k.name)).clicked() {
+                                action = Some(CratesAction::RunCargoForCrate {
+                                    kind: CargoRunKind::Test,
+                                    crate_name: k.name.clone(),
+                                });
+                                close_menu = true;
+                            }
+                            ui.separator();
+                            if ui.button("Copy Crate Name & Version").clicked() {
+                                action = Some(CratesAction::CopyText(format!(
+                                    "{} = \"{}\"",
+                                    k.name, k.version
+                                )));
+                                close_menu = true;
+                            }
+                            if k.root_dir.exists() && ui.button("Reveal Crate Folder in Explorer").clicked() {
+                                action = Some(CratesAction::RevealCrateFolder(k.root_dir.clone()));
+                                close_menu = true;
+                            }
+                        } else {
+                            // External dependency tools
+                            if ui
+                                .button(
+                                    RichText::new("Open on crates.io  ↗")
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .clicked()
+                            {
+                                action = Some(CratesAction::OpenUrl(format!(
+                                    "https://crates.io/crates/{}",
+                                    k.name
+                                )));
+                                close_menu = true;
+                            }
+                            if ui.button("Open Docs on docs.rs  ↗").clicked() {
+                                action = Some(CratesAction::OpenUrl(format!(
+                                    "https://docs.rs/{}",
+                                    k.name
+                                )));
+                                close_menu = true;
+                            }
+                            ui.separator();
+                            if ui.button("Copy Cargo.toml Dependency Line").clicked() {
+                                let clean_ver = k.version.trim_start_matches('^');
+                                action = Some(CratesAction::CopyText(format!(
+                                    "{} = \"{}\"",
+                                    k.name, clean_ver
+                                )));
+                                close_menu = true;
+                            }
+                            if ui.button("Copy Crate Name").clicked() {
+                                action = Some(CratesAction::CopyText(k.name.clone()));
+                                close_menu = true;
+                            }
+                        }
+                    });
+            });
+
+        if close_menu || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.context_menu = None;
+        }
+    }
 
     action
 }

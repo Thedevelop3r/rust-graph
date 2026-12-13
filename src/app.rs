@@ -496,7 +496,7 @@ impl RustGraphApp {
         }
     }
 
-    fn run_cargo(&mut self, kind: CargoRunKind) {
+    fn run_cargo(&mut self, kind: CargoRunKind, package: Option<String>) {
         let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
             return;
         };
@@ -507,7 +507,7 @@ impl RustGraphApp {
         self.show_diag_drawer = true;
         let tx = self.cargo_tx.clone();
         thread::spawn(move || {
-            let res = run_cargo_diagnostics(&root, kind);
+            let res = run_cargo_diagnostics(&root, kind, package.as_deref());
             let _ = tx.send(res);
         });
     }
@@ -633,15 +633,15 @@ impl RustGraphApp {
                             ui.separator();
                             ui.menu_button("Cargo ▼", |ui| {
                                 if ui.button("▶ cargo check").clicked() {
-                                    self.run_cargo(CargoRunKind::Check);
+                                    self.run_cargo(CargoRunKind::Check, None);
                                     ui.close_menu();
                                 }
                                 if ui.button("▶ cargo clippy").clicked() {
-                                    self.run_cargo(CargoRunKind::Clippy);
+                                    self.run_cargo(CargoRunKind::Clippy, None);
                                     ui.close_menu();
                                 }
                                 if ui.button("▶ cargo test").clicked() {
-                                    self.run_cargo(CargoRunKind::Test);
+                                    self.run_cargo(CargoRunKind::Test, None);
                                     ui.close_menu();
                                 }
                                 ui.separator();
@@ -1563,14 +1563,23 @@ impl eframe::App for RustGraphApp {
                     }
                     MainTab::Crates => {
                         let crates_act = self.graph.as_ref().and_then(|g| {
-                            show_crates_view(ui, g, &mut self.crates_state, &self.palette)
+                            show_crates_view(
+                                ui,
+                                g,
+                                &mut self.crates_state,
+                                &self.settings,
+                                &self.palette,
+                            )
                         });
                         if let Some(act) = crates_act {
                             match act {
                                 CratesAction::OpenManifestInEditor(p) => {
                                     self.open_file_in_editor(&p, 1);
                                 }
-                                CratesAction::OpenManifestInIde(p) => {
+                                CratesAction::OpenManifestInIde { ide_id, path } => {
+                                    self.launch_ide_by_id(&ide_id, &path, 1);
+                                }
+                                CratesAction::OpenManifestInDefaultIde(p) => {
                                     if let Some(ide) = self.settings.default_ide().cloned() {
                                         self.launch_ide_by_id(&ide.id, &p, 1);
                                     }
@@ -1589,6 +1598,37 @@ impl eframe::App for RustGraphApp {
                                             1.0,
                                         );
                                     }
+                                }
+                                CratesAction::RunCargoForCrate { kind, crate_name } => {
+                                    self.run_cargo(kind, Some(crate_name));
+                                }
+                                CratesAction::ViewManifestGitHistory(manifest_path) => {
+                                    if let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
+                                    {
+                                        let rel = manifest_path
+                                            .strip_prefix(&root)
+                                            .unwrap_or(&manifest_path)
+                                            .to_string_lossy()
+                                            .replace('\\', "/");
+                                        self.open_git_history_for(rel);
+                                    }
+                                }
+                                CratesAction::RevealCrateFolder(dir) => {
+                                    if let Err(e) = reveal_in_explorer(&dir) {
+                                        self.show_toast(format!("{e}"));
+                                    }
+                                }
+                                CratesAction::CopyText(text) => {
+                                    ctx.copy_text(text.clone());
+                                    self.show_toast(format!("Copied: {text}"));
+                                }
+                                CratesAction::OpenUrl(url) => {
+                                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                                }
+                                CratesAction::ConfigureIdes => {
+                                    self.settings_modal.open = true;
+                                    self.settings_modal.tab =
+                                        crate::ui::modals::SettingsTab::ExternalIdes;
                                 }
                             }
                         }

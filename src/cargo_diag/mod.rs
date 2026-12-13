@@ -52,7 +52,11 @@ pub struct CargoRunResult {
     pub command_label: String,
 }
 
-pub fn run_cargo_diagnostics(root: &Path, kind: CargoRunKind) -> CargoRunResult {
+pub fn run_cargo_diagnostics(
+    root: &Path,
+    kind: CargoRunKind,
+    package: Option<&str>,
+) -> CargoRunResult {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root);
     match kind {
@@ -66,15 +70,23 @@ pub fn run_cargo_diagnostics(root: &Path, kind: CargoRunKind) -> CargoRunResult 
             cmd.args(["test", "--no-fail-fast", "--message-format=json"]);
         }
     }
+    if let Some(pkg) = package {
+        cmd.args(["-p", pkg]);
+    }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let cmd_label = match package {
+        Some(pkg) => format!("{} -p {pkg}", kind.label()),
+        None => kind.label().to_owned(),
+    };
 
     let Ok(output) = cmd.output() else {
         return CargoRunResult {
             diagnostics: Vec::new(),
-            raw_output: format!("Failed to spawn `{}`", kind.label()),
+            raw_output: format!("Failed to spawn `{cmd_label}`"),
             success: false,
-            command_label: kind.label().to_owned(),
+            command_label: cmd_label,
         };
     };
 
@@ -163,6 +175,6 @@ pub fn run_cargo_diagnostics(root: &Path, kind: CargoRunKind) -> CargoRunResult 
         diagnostics,
         raw_output: raw_lines.join("\n"),
         success: output.status.success(),
-        command_label: kind.label().to_owned(),
+        command_label: cmd_label,
     }
 }
