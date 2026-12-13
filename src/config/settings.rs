@@ -382,10 +382,12 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let path = dir.join("settings.json");
 
-        let mut settings = AppSettings::default();
-        settings.theme_mode = ThemeMode::Light;
-        settings.ui_scale = 1.25;
-        settings.code_font_size = 15.0;
+        let settings = AppSettings {
+            theme_mode: ThemeMode::Light,
+            ui_scale: 1.25,
+            code_font_size: 15.0,
+            ..AppSettings::default()
+        };
         settings.save_to_path(&path).expect("save settings");
 
         let loaded = AppSettings::load_from_path(&path);

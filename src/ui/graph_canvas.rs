@@ -255,13 +255,12 @@ pub fn show_graph_canvas(
         None
     };
 
-    if response.drag_started() {
-        if let Some(nid) = hovered_node {
+    if response.drag_started()
+        && let Some(nid) = hovered_node {
             *dragging_node = Some(nid);
             *selected_node = Some(nid);
             *context_menu = None;
         }
-    }
     if response.dragged() {
         let delta = response.drag_delta();
         if let Some(nid) = *dragging_node {
@@ -401,8 +400,8 @@ pub fn show_graph_canvas(
             }
         }
 
-        if overlays.git_heatmap_active {
-            if let Some(diff) = git_heatmap.get(&node.rel_path) {
+        if overlays.git_heatmap_active
+            && let Some(diff) = git_heatmap.get(&node.rel_path) {
                 border_color = match diff.status {
                     GitFileStatus::Added => palette.success,
                     GitFileStatus::Modified => palette.warning,
@@ -410,7 +409,6 @@ pub fn show_graph_canvas(
                     GitFileStatus::Unchanged => palette.border,
                 };
             }
-        }
 
         if overlays.audit_unsafe && node.unsafe_count > 0 {
             border_color = palette.error;
@@ -607,8 +605,8 @@ pub fn show_graph_canvas(
     draw_zoom_controls(ui, rect, camera, graph, settings, palette);
 
     // Floating Left/Right-Click Context Menu ("Open With" as #1 option!)
-    if let Some(menu) = context_menu.clone() {
-        if let Some(node) = graph.nodes.get(menu.node_id) {
+    if let Some(menu) = context_menu.clone()
+        && let Some(node) = graph.nodes.get(menu.node_id) {
             let mut close_menu = false;
             egui::Area::new(egui::Id::new("node_context_menu"))
                 .fixed_pos(menu.screen_pos)
@@ -691,7 +689,6 @@ pub fn show_graph_canvas(
                 *context_menu = None;
             }
         }
-    }
 
     action
 }
@@ -842,15 +839,14 @@ fn draw_overlay_bar(
                         ui.toggle_value(&mut overlays.audit_orphans, "Unused");
                         ui.separator();
                         ui.toggle_value(&mut overlays.traits_view, "Trait ↔ Impl");
-                        if overlays.blast_radius_active {
-                            if ui
+                        if overlays.blast_radius_active
+                            && ui
                                 .button(egui::RichText::new("Reset Focus ×").color(palette.accent))
                                 .clicked()
                             {
                                 overlays.blast_radius_active = false;
                                 overlays.blast_radius = None;
                             }
-                        }
                         ui.separator();
                         if ui.button("Export ↗").clicked() {
                             *action = Some(CanvasAction::OpenExportModal);
@@ -904,8 +900,8 @@ fn draw_minimap(
 
     // Click on minimap to pan camera
     let resp = ui.interact(map_rect, egui::Id::new("graph_minimap"), Sense::click_and_drag());
-    if resp.clicked() || resp.dragged() {
-        if let Some(pos) = resp.interact_pointer_pos() {
+    if (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos() {
             let rx = (pos.x - map_rect.min.x) / map_rect.width();
             let ry = (pos.y - map_rect.min.y) / map_rect.height();
             let world_target = Pos2::new(min_x + rx * gw, min_y + ry * gh);
@@ -915,7 +911,6 @@ fn draw_minimap(
             );
             camera.target_pan = None;
         }
-    }
 }
 
 fn draw_zoom_controls(

@@ -51,8 +51,10 @@ pub fn apply_theme(ctx: &Context, settings: &AppSettings) -> ThemePalette {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
     visuals.widgets.active.corner_radius = corner;
 
-    let mut style = Style::default();
-    style.visuals = visuals;
+    let mut style = Style {
+        visuals,
+        ..Style::default()
+    };
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.window_margin = egui::Margin::same(14);

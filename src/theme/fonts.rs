@@ -7,11 +7,10 @@ use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 use crate::config::AppSettings;
 
 fn load_font_bytes(candidates: &[&str], custom: Option<&Path>) -> Option<Vec<u8>> {
-    if let Some(path) = custom {
-        if let Ok(bytes) = fs::read(path) {
+    if let Some(path) = custom
+        && let Ok(bytes) = fs::read(path) {
             return Some(bytes);
         }
-    }
     for path in candidates {
         if let Ok(bytes) = fs::read(path) {
             return Some(bytes);

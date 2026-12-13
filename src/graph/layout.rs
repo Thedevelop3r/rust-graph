@@ -88,7 +88,7 @@ fn layout_layered_crates(graph: &mut ProjectGraph, card_width: f32) {
                 graph.nodes[*id].pos = Pos2::new(col as f32 * col_gap, y_cursor + row as f32 * row_gap);
             }
         }
-        let rows = (ids.len() + per_row - 1) / per_row;
+        let rows = ids.len().div_ceil(per_row);
         y_cursor += rows as f32 * row_gap + 120.0;
     }
 }

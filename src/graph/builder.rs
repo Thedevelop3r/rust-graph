@@ -74,8 +74,8 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
             } else {
                 format!("{}::{mod_name}", file.module_path)
             };
-            if let Some(&to_idx) = mod_to_node.get(&(file.crate_name.clone(), candidate_mod)) {
-                if to_idx != from_idx && seen_edges.insert((from_idx, to_idx, EdgeKind::ModuleDecl))
+            if let Some(&to_idx) = mod_to_node.get(&(file.crate_name.clone(), candidate_mod))
+                && to_idx != from_idx && seen_edges.insert((from_idx, to_idx, EdgeKind::ModuleDecl))
                 {
                     edges.push(GraphEdge {
                         from: from_idx,
@@ -84,7 +84,6 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
                         label: Some(format!("mod {mod_name}")),
                     });
                 }
-            }
         }
 
         // 2. Resolve `use crate::...` and `use super::...` imports
@@ -125,14 +124,13 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
         let mut call_targets = HashSet::new();
         for sym in &file.symbols {
             for call_name in &sym.calls {
-                if let Some(defs) = symbol_def_map.get(call_name) {
-                    if defs.len() == 1 {
+                if let Some(defs) = symbol_def_map.get(call_name)
+                    && defs.len() == 1 {
                         let to_idx = defs[0];
                         if to_idx != from_idx {
                             call_targets.insert(to_idx);
                         }
                     }
-                }
             }
         }
         for to_idx in call_targets {

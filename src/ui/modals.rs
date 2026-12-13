@@ -378,18 +378,16 @@ pub fn show_settings_modal(
                     ui.add_space(12.0);
                     ui.label(RichText::new("Custom Font Overrides (.ttf / .otf)").strong());
                     ui.horizontal(|ui| {
-                        if ui.button("Choose UI Font...").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                        if ui.button("Choose UI Font...").clicked()
+                            && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
                                 settings.custom_ui_font_path = Some(p);
                                 action = Some(SettingsModalAction::FontsChanged);
                             }
-                        }
-                        if ui.button("Choose Code Font...").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                        if ui.button("Choose Code Font...").clicked()
+                            && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
                                 settings.custom_code_font_path = Some(p);
                                 action = Some(SettingsModalAction::FontsChanged);
                             }
-                        }
                         if ui.button("Reset Visual Defaults").clicked() {
                             settings.reset_visual_defaults();
                             settings.custom_ui_font_path = None;
@@ -498,11 +496,10 @@ pub fn show_settings_modal(
                     ui.horizontal(|ui| {
                         ui.label("Executable:");
                         ui.text_edit_singleline(&mut state.new_ide_exe);
-                        if ui.button("Browse...").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                        if ui.button("Browse...").clicked()
+                            && let Some(p) = rfd::FileDialog::new().pick_file() {
                                 state.new_ide_exe = p.to_string_lossy().into_owned();
                             }
-                        }
                     });
                     ui.horizontal(|ui| {
                         ui.label("Args template:");

@@ -107,11 +107,10 @@ impl<'ast> Visit<'ast> for BodyAnalyzer {
                 }
             }
             Expr::Call(ExprCall { func, .. }) => {
-                if let Expr::Path(ep) = func.as_ref() {
-                    if let Some(last) = ep.path.segments.last() {
+                if let Expr::Path(ep) = func.as_ref()
+                    && let Some(last) = ep.path.segments.last() {
                         self.calls.insert(last.ident.to_string());
                     }
-                }
             }
             Expr::MethodCall(ExprMethodCall { method, .. }) => {
                 self.calls.insert(method.to_string());
@@ -429,11 +428,10 @@ fn fallback_scan(
             .unwrap_or(line);
 
         if let Some(rest) = stripped.strip_prefix("mod ") {
-            if let Some(name) = rest.split([';', '{', ' ']).next() {
-                if !name.is_empty() {
+            if let Some(name) = rest.split([';', '{', ' ']).next()
+                && !name.is_empty() {
                     mod_decls.push(name.to_owned());
                 }
-            }
         } else if let Some(rest) = stripped.strip_prefix("use ") {
             let cleaned = rest.trim_end_matches(';').trim();
             if !cleaned.is_empty() {
@@ -444,8 +442,8 @@ fn fallback_scan(
             .or_else(|| stripped.strip_prefix("unsafe fn "))
             .or_else(|| stripped.strip_prefix("fn "))
         {
-            if let Some(name) = rest.split(['(', '<', ' ']).next() {
-                if !name.is_empty() {
+            if let Some(name) = rest.split(['(', '<', ' ']).next()
+                && !name.is_empty() {
                     symbols.push(ParsedSymbol {
                         name: name.to_owned(),
                         kind: SymbolKind::Function,
@@ -456,10 +454,9 @@ fn fallback_scan(
                         calls: Vec::new(),
                     });
                 }
-            }
         } else if let Some(rest) = stripped.strip_prefix("struct ") {
-            if let Some(name) = rest.split(['{', '(', '<', ';', ' ']).next() {
-                if !name.is_empty() {
+            if let Some(name) = rest.split(['{', '(', '<', ';', ' ']).next()
+                && !name.is_empty() {
                     symbols.push(ParsedSymbol {
                         name: name.to_owned(),
                         kind: SymbolKind::Struct,
@@ -470,10 +467,9 @@ fn fallback_scan(
                         calls: Vec::new(),
                     });
                 }
-            }
-        } else if let Some(rest) = stripped.strip_prefix("trait ") {
-            if let Some(name) = rest.split(['{', '<', ':', ' ']).next() {
-                if !name.is_empty() {
+        } else if let Some(rest) = stripped.strip_prefix("trait ")
+            && let Some(name) = rest.split(['{', '<', ':', ' ']).next()
+                && !name.is_empty() {
                     symbols.push(ParsedSymbol {
                         name: name.to_owned(),
                         kind: SymbolKind::Trait,
@@ -484,8 +480,6 @@ fn fallback_scan(
                         calls: Vec::new(),
                     });
                 }
-            }
-        }
     }
 
     ParsedFile {

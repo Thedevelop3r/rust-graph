@@ -392,6 +392,11 @@ pub fn show_code_editor(
                         if let Some(node) = g.node_by_rel(&tab.rel_path) {
                             let inc = g.incoming_edges(node.id);
                             let out = g.outgoing_edges(node.id);
+
+                            // Live File Mini-Graph Canvas
+                            draw_file_mini_graph(ui, g, node.id, palette);
+                            ui.add_space(8.0);
+
                             Frame::new()
                                 .fill(palette.card_bg)
                                 .stroke(Stroke::new(1.0_f32, palette.border))
@@ -492,4 +497,117 @@ pub fn show_code_editor(
         });
 
     action
+}
+
+fn draw_file_mini_graph(ui: &mut Ui, graph: &ProjectGraph, center_id: usize, palette: &ThemePalette) {
+    let avail_w = ui.available_width().max(220.0);
+    let height = 152.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, CornerRadius::same(8), palette.canvas_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0_f32, palette.border),
+        egui::StrokeKind::Inside,
+    );
+
+    let Some(center_node) = graph.node_by_id(center_id) else {
+        return;
+    };
+
+    let mut callers: Vec<usize> = graph
+        .incoming_edges(center_id)
+        .into_iter()
+        .map(|e| e.from)
+        .collect();
+    callers.sort_unstable();
+    callers.dedup();
+    callers.truncate(4);
+
+    let mut callees: Vec<usize> = graph
+        .outgoing_edges(center_id)
+        .into_iter()
+        .map(|e| e.to)
+        .collect();
+    callees.sort_unstable();
+    callees.dedup();
+    callees.truncate(4);
+
+    let box_w = ((avail_w - 36.0) / 3.0).clamp(62.0, 92.0);
+    let box_h = 26.0;
+    let center_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(box_w + 8.0, 32.0));
+    let font = FontId::new(10.0, FontFamily::Monospace);
+
+    // Draw callers (left)
+    let left_x = rect.min.x + 8.0;
+    let caller_step = height / (callers.len().max(1) as f32 + 1.0);
+    for (idx, cid) in callers.iter().enumerate() {
+        let Some(cn) = graph.node_by_id(*cid) else {
+            continue;
+        };
+        let cy = rect.min.y + caller_step * (idx as f32 + 1.0);
+        let r = egui::Rect::from_min_size(egui::pos2(left_x, cy - box_h * 0.5), egui::vec2(box_w, box_h));
+        painter.line_segment(
+            [egui::pos2(r.max.x, r.center().y), egui::pos2(center_rect.min.x, center_rect.center().y)],
+            Stroke::new(1.4_f32, palette.crate_color),
+        );
+        painter.rect_filled(r, CornerRadius::same(5), palette.card_bg);
+        painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0_f32, palette.crate_color), egui::StrokeKind::Inside);
+        let short = cn.rel_path.rsplit('/').next().unwrap_or(&cn.rel_path);
+        painter.with_clip_rect(r).text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            short,
+            font.clone(),
+            palette.text_secondary,
+        );
+    }
+
+    // Draw callees (right)
+    let right_x = rect.max.x - box_w - 8.0;
+    let callee_step = height / (callees.len().max(1) as f32 + 1.0);
+    for (idx, tid) in callees.iter().enumerate() {
+        let Some(tn) = graph.node_by_id(*tid) else {
+            continue;
+        };
+        let cy = rect.min.y + callee_step * (idx as f32 + 1.0);
+        let r = egui::Rect::from_min_size(egui::pos2(right_x, cy - box_h * 0.5), egui::vec2(box_w, box_h));
+        painter.line_segment(
+            [egui::pos2(center_rect.max.x, center_rect.center().y), egui::pos2(r.min.x, r.center().y)],
+            Stroke::new(1.4_f32, palette.fn_color),
+        );
+        painter.rect_filled(r, CornerRadius::same(5), palette.card_bg);
+        painter.rect_stroke(r, CornerRadius::same(5), Stroke::new(1.0_f32, palette.fn_color), egui::StrokeKind::Inside);
+        let short = tn.rel_path.rsplit('/').next().unwrap_or(&tn.rel_path);
+        painter.with_clip_rect(r).text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            short,
+            font.clone(),
+            palette.text_secondary,
+        );
+    }
+
+    // Draw center node on top
+    painter.rect_filled(center_rect, CornerRadius::same(6), palette.card_header_bg);
+    painter.rect_stroke(
+        center_rect,
+        CornerRadius::same(6),
+        Stroke::new(1.8_f32, palette.accent),
+        egui::StrokeKind::Inside,
+    );
+    let short_center = center_node
+        .rel_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&center_node.rel_path);
+    painter.with_clip_rect(center_rect).text(
+        center_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        short_center,
+        FontId::new(10.5, FontFamily::Monospace),
+        palette.text_primary,
+    );
 }

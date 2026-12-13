@@ -91,6 +91,59 @@ pub fn current_branch(root: &Path) -> Option<String> {
     }
 }
 
+pub fn list_branches(root: &Path) -> Vec<String> {
+    if !is_git_repo(root) {
+        return Vec::new();
+    }
+    let Some(out) = git_cmd(root, &["branch", "--format=%(refname:short)"]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub fn load_git_heatmap_against(root: &Path, base_ref: Option<&str>) -> HashMap<String, FileDiffStats> {
+    if let Some(base) = base_ref {
+        let mut map = HashMap::new();
+        if !is_git_repo(root) {
+            return map;
+        }
+        let range = format!("{base}...HEAD");
+        let diff_out = git_cmd(root, &["diff", "--numstat", &range])
+            .or_else(|| git_cmd(root, &["diff", "--numstat", base]));
+        if let Some(out) = diff_out {
+            for line in out.lines() {
+                let parts: Vec<&str> = line.split('\t').collect();
+                if parts.len() >= 3 {
+                    let added = parts[0].parse::<usize>().unwrap_or(0);
+                    let deleted = parts[1].parse::<usize>().unwrap_or(0);
+                    let path = parts[2].trim().replace('\\', "/");
+                    let status = if deleted == 0 && added > 0 {
+                        GitFileStatus::Added
+                    } else if added == 0 && deleted > 0 {
+                        GitFileStatus::Removed
+                    } else {
+                        GitFileStatus::Modified
+                    };
+                    map.insert(
+                        path,
+                        FileDiffStats {
+                            status,
+                            added,
+                            deleted,
+                        },
+                    );
+                }
+            }
+        }
+        return map;
+    }
+    load_git_heatmap(root)
+}
+
 pub fn load_git_heatmap(root: &Path) -> HashMap<String, FileDiffStats> {
     let mut map: HashMap<String, FileDiffStats> = HashMap::new();
     if !is_git_repo(root) {

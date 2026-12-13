@@ -24,12 +24,11 @@ fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 fn detect_visual_studio() -> Option<PathBuf> {
     let vswhere = Path::new(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
-    if vswhere.is_file() {
-        if let Ok(output) = Command::new(vswhere)
+    if vswhere.is_file()
+        && let Ok(output) = Command::new(vswhere)
             .args(["-latest", "-products", "*", "-property", "productPath"])
             .output()
-        {
-            if output.status.success() {
+            && output.status.success() {
                 let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                 if !text.is_empty() {
                     let p = PathBuf::from(text);
@@ -38,8 +37,6 @@ fn detect_visual_studio() -> Option<PathBuf> {
                     }
                 }
             }
-        }
-    }
     None
 }
 
