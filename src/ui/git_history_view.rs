@@ -1,0 +1,356 @@
+use egui::{Align, CornerRadius, Frame, Layout, RichText, Stroke, Ui};
+
+use crate::config::{AppSettings, DiffViewMode};
+use crate::git::{DiffRow, DiffRowKind, GitCommit};
+use crate::theme::ThemePalette;
+use crate::ui::syntax::highlight_rust_code;
+
+#[derive(Debug, Default)]
+pub struct GitHistoryState {
+    pub file_rel: Option<String>,
+    pub commits: Vec<GitCommit>,
+    pub selected_idx: usize,
+    pub old_content: String,
+    pub new_content: String,
+    pub diff_rows: Vec<DiffRow>,
+    pub confirm_restore: bool,
+    pub is_git_repo: bool,
+}
+
+pub enum GitHistoryAction {
+    SelectCommit,
+    RestoreSelectedCommit,
+    CopyCommitHash(String),
+    OpenCurrentInIde,
+}
+
+pub fn show_git_history_view(
+    ui: &mut Ui,
+    state: &mut GitHistoryState,
+    settings: &mut AppSettings,
+    palette: &ThemePalette,
+) -> Option<GitHistoryAction> {
+    let mut action = None;
+
+    if !state.is_git_repo {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                RichText::new("This folder is not a Git repository. Initialize Git to browse file commit history & diffs.")
+                    .size(14.5)
+                    .color(palette.text_muted),
+            );
+        });
+        return None;
+    }
+
+    let Some(file_rel) = state.file_rel.clone() else {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                RichText::new("Select any file from the Project Explorer or Graph to inspect its Git commit history.")
+                    .size(14.5)
+                    .color(palette.text_muted),
+            );
+        });
+        return None;
+    };
+
+    if state.commits.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                RichText::new(format!("No Git commits found yet for `{file_rel}`."))
+                    .size(14.5)
+                    .color(palette.text_muted),
+            );
+        });
+        return None;
+    }
+
+    let left_w = 320.0f32;
+    let right_w = (ui.available_width() - left_w - 12.0).max(320.0);
+    let body_h = ui.available_height().max(200.0);
+
+    ui.horizontal_top(|ui| {
+        // Left: Commit Timeline
+        ui.allocate_ui(egui::vec2(left_w, body_h), |ui| {
+            ui.label(
+                RichText::new(format!("FILE COMMITS — {file_rel}"))
+                    .size(11.5)
+                    .strong()
+                    .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("git_commits_scroll")
+                .show(ui, |ui| {
+                    for (idx, c) in state.commits.iter().enumerate() {
+                        let selected = idx == state.selected_idx;
+                        let fill = if selected {
+                            palette.accent_soft
+                        } else {
+                            palette.card_bg
+                        };
+                        let stroke = if selected {
+                            Stroke::new(1.3_f32, palette.accent)
+                        } else {
+                            Stroke::new(1.0_f32, palette.border)
+                        };
+                        let resp = Frame::new()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&c.short_oid)
+                                            .monospace()
+                                            .strong()
+                                            .size(11.5)
+                                            .color(palette.accent),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(&c.relative_time)
+                                                .small()
+                                                .color(palette.text_muted),
+                                        );
+                                    });
+                                });
+                                ui.label(
+                                    RichText::new(&c.message)
+                                        .strong()
+                                        .color(palette.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(&c.author)
+                                        .small()
+                                        .color(palette.text_secondary),
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if resp.clicked() {
+                            state.selected_idx = idx;
+                            action = Some(GitHistoryAction::SelectCommit);
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+        });
+
+        ui.separator();
+
+        // Right: Scrubber + Diff/Full Viewer
+        ui.allocate_ui(egui::vec2(right_w, body_h), |ui| {
+            let total = state.commits.len();
+            let cur_commit = &state.commits[state.selected_idx.min(total - 1)];
+
+            // Top scrubber & view toggles
+            Frame::new()
+                .fill(palette.panel_bg)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let rev_num = total - state.selected_idx;
+                        ui.label(
+                            RichText::new(format!("Revision {rev_num} of {total} — {}", cur_commit.short_oid))
+                                .strong()
+                                .monospace()
+                                .color(palette.text_primary),
+                        );
+
+                        if total > 1 {
+                            let mut slider_val = rev_num;
+                            if ui
+                                .add(egui::Slider::new(&mut slider_val, 1..=total).show_value(false))
+                                .changed()
+                            {
+                                let new_idx = total - slider_val;
+                                state.selected_idx = new_idx;
+                                action = Some(GitHistoryAction::SelectCommit);
+                            }
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Open With").clicked() {
+                                action = Some(GitHistoryAction::OpenCurrentInIde);
+                            }
+                            if ui.button("Copy Hash").clicked() {
+                                action = Some(GitHistoryAction::CopyCommitHash(cur_commit.oid.clone()));
+                            }
+                            if ui.button("Restore Version").clicked() {
+                                state.confirm_restore = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut settings.default_diff_mode,
+                            DiffViewMode::SideBySide,
+                            DiffViewMode::SideBySide.label(),
+                        );
+                        ui.selectable_value(
+                            &mut settings.default_diff_mode,
+                            DiffViewMode::Unified,
+                            DiffViewMode::Unified.label(),
+                        );
+                        ui.selectable_value(
+                            &mut settings.default_diff_mode,
+                            DiffViewMode::FullFile,
+                            DiffViewMode::FullFile.label(),
+                        );
+                    });
+                });
+
+            if state.confirm_restore {
+                Frame::new()
+                    .fill(palette.warning_soft)
+                    .stroke(Stroke::new(1.0_f32, palette.warning))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Overwrite working file with this historical commit version?")
+                                    .strong()
+                                    .color(palette.warning),
+                            );
+                            if ui.button("Confirm Restore").clicked() {
+                                state.confirm_restore = false;
+                                action = Some(GitHistoryAction::RestoreSelectedCommit);
+                            }
+                            if ui.button("Cancel").clicked() {
+                                state.confirm_restore = false;
+                            }
+                        });
+                    });
+            }
+
+            ui.add_space(8.0);
+
+            egui::ScrollArea::both()
+                .id_salt("git_diff_scroll")
+                .show(ui, |ui| match settings.default_diff_mode {
+                    DiffViewMode::FullFile => {
+                        let job = highlight_rust_code(&state.new_content, palette, settings.code_font_size);
+                        ui.label(job);
+                    }
+                    DiffViewMode::Unified => {
+                        for row in &state.diff_rows {
+                            match row.kind {
+                                DiffRowKind::Equal => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:>4} {:>4}   {}",
+                                            fmt_opt(row.old_line),
+                                            fmt_opt(row.new_line),
+                                            row.new_text
+                                        ))
+                                        .monospace()
+                                        .size(settings.code_font_size - 1.0)
+                                        .color(palette.text_secondary),
+                                    );
+                                }
+                                DiffRowKind::Deleted | DiffRowKind::Modified => {
+                                    Frame::new().fill(palette.diff_del_bg).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:>4}      - {}",
+                                                fmt_opt(row.old_line),
+                                                row.old_text
+                                            ))
+                                            .monospace()
+                                            .size(settings.code_font_size - 1.0)
+                                            .color(palette.error),
+                                        );
+                                    });
+                                    if row.kind == DiffRowKind::Modified {
+                                        Frame::new().fill(palette.diff_add_bg).show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "     {:>4} + {}",
+                                                    fmt_opt(row.new_line),
+                                                    row.new_text
+                                                ))
+                                                .monospace()
+                                                .size(settings.code_font_size - 1.0)
+                                                .color(palette.success),
+                                            );
+                                        });
+                                    }
+                                }
+                                DiffRowKind::Added => {
+                                    Frame::new().fill(palette.diff_add_bg).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "     {:>4} + {}",
+                                                fmt_opt(row.new_line),
+                                                row.new_text
+                                            ))
+                                            .monospace()
+                                            .size(settings.code_font_size - 1.0)
+                                            .color(palette.success),
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    DiffViewMode::SideBySide => {
+                        let half = (right_w * 0.48).max(160.0);
+                        for row in &state.diff_rows {
+                            let (bg_l, bg_r) = match row.kind {
+                                DiffRowKind::Equal => (egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT),
+                                DiffRowKind::Deleted => (palette.diff_del_bg, egui::Color32::TRANSPARENT),
+                                DiffRowKind::Added => (egui::Color32::TRANSPARENT, palette.diff_add_bg),
+                                DiffRowKind::Modified => (palette.diff_del_bg, palette.diff_add_bg),
+                            };
+                            ui.horizontal(|ui| {
+                                Frame::new().fill(bg_l).show(ui, |ui| {
+                                    ui.set_min_width(half);
+                                    ui.set_max_width(half);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:>4}  {}",
+                                            fmt_opt(row.old_line),
+                                            row.old_text
+                                        ))
+                                        .monospace()
+                                        .size(settings.code_font_size - 1.0),
+                                    );
+                                });
+                                Frame::new().fill(bg_r).show(ui, |ui| {
+                                    ui.set_min_width(half);
+                                    ui.set_max_width(half);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:>4}  {}",
+                                            fmt_opt(row.new_line),
+                                            row.new_text
+                                        ))
+                                        .monospace()
+                                        .size(settings.code_font_size - 1.0),
+                                    );
+                                });
+                            });
+                        }
+                    }
+                });
+        });
+    });
+
+    action
+}
+
+fn fmt_opt(n: Option<usize>) -> String {
+    n.map(|v| v.to_string()).unwrap_or_default()
+}

@@ -1,0 +1,1042 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+use egui::{
+    Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
+};
+
+use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
+use crate::config::{AppSettings, CanvasGridStyle, EdgeStyle};
+use crate::git::{FileDiffStats, GitFileStatus};
+use crate::graph::{BlastRadius, EdgeKind, GraphAudit, NodeKind, ProjectGraph};
+use crate::theme::ThemePalette;
+
+#[derive(Debug, Clone, Default)]
+pub struct GraphOverlayState {
+    pub blast_radius_active: bool,
+    pub blast_radius: Option<BlastRadius>,
+    pub git_heatmap_active: bool,
+    pub audit_unsafe: bool,
+    pub audit_complexity: bool,
+    pub audit_cycles: bool,
+    pub audit_orphans: bool,
+    pub traits_view: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CanvasCamera {
+    pub pan: Vec2,
+    pub zoom: f32,
+    pub target_pan: Option<Vec2>,
+    pub target_zoom: Option<f32>,
+}
+
+impl Default for CanvasCamera {
+    fn default() -> Self {
+        Self {
+            pan: Vec2::new(80.0, 260.0),
+            zoom: 0.92,
+            target_pan: None,
+            target_zoom: None,
+        }
+    }
+}
+
+impl CanvasCamera {
+    pub fn world_to_screen(&self, canvas_rect: Rect, world: Pos2) -> Pos2 {
+        Pos2::new(
+            canvas_rect.min.x + self.pan.x + world.x * self.zoom,
+            canvas_rect.min.y + self.pan.y + world.y * self.zoom,
+        )
+    }
+
+    pub fn screen_to_world(&self, canvas_rect: Rect, screen: Pos2) -> Pos2 {
+        Pos2::new(
+            (screen.x - canvas_rect.min.x - self.pan.x) / self.zoom,
+            (screen.y - canvas_rect.min.y - self.pan.y) / self.zoom,
+        )
+    }
+
+    pub fn fly_to(&mut self, canvas_rect: Rect, world: Pos2, zoom: f32) {
+        let clamped_zoom = zoom.clamp(0.25, 2.2);
+        self.target_zoom = Some(clamped_zoom);
+        self.target_pan = Some(Vec2::new(
+            canvas_rect.width() * 0.5 - world.x * clamped_zoom,
+            canvas_rect.height() * 0.5 - world.y * clamped_zoom,
+        ));
+    }
+
+    pub fn fit_graph(&mut self, canvas_rect: Rect, graph: &ProjectGraph, card_w: f32) {
+        if graph.nodes.is_empty() {
+            return;
+        }
+        let min_x = graph.nodes.iter().map(|n| n.pos.x).fold(f32::INFINITY, f32::min);
+        let min_y = graph.nodes.iter().map(|n| n.pos.y).fold(f32::INFINITY, f32::min);
+        let max_x = graph
+            .nodes
+            .iter()
+            .map(|n| n.pos.x + card_w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let max_y = graph
+            .nodes
+            .iter()
+            .map(|n| n.pos.y + 150.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let gw = (max_x - min_x).max(200.0);
+        let gh = (max_y - min_y).max(200.0);
+        let pad = 64.0;
+        let zx = (canvas_rect.width() - pad * 2.0) / gw;
+        let zy = (canvas_rect.height() - pad * 2.0) / gh;
+        let z = zx.min(zy).clamp(0.2, 1.15);
+
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        self.zoom = z;
+        self.pan = Vec2::new(
+            canvas_rect.width() * 0.5 - cx * z,
+            canvas_rect.height() * 0.5 - cy * z,
+        );
+        self.target_pan = None;
+        self.target_zoom = None;
+    }
+
+    pub fn step_animation(&mut self, reduced_motion: bool) -> bool {
+        let mut animating = false;
+        let factor = if reduced_motion { 1.0 } else { 0.22 };
+        if let Some(tp) = self.target_pan {
+            let diff = tp - self.pan;
+            if diff.length() < 1.0 {
+                self.pan = tp;
+                self.target_pan = None;
+            } else {
+                self.pan += diff * factor;
+                animating = true;
+            }
+        }
+        if let Some(tz) = self.target_zoom {
+            let diff = tz - self.zoom;
+            if diff.abs() < 0.005 {
+                self.zoom = tz;
+                self.target_zoom = None;
+            } else {
+                self.zoom += diff * factor;
+                animating = true;
+            }
+        }
+        animating
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeContextMenu {
+    pub node_id: usize,
+    pub screen_pos: Pos2,
+}
+
+pub enum CanvasAction {
+    SelectNode(usize),
+    OpenInIde { ide_id: String, path: PathBuf, line: usize },
+    OpenInEditor { path: PathBuf, line: usize },
+    FocusBlastRadius(usize),
+    ViewGitHistory(String),
+    CopyPath(String),
+    RevealInExplorer(PathBuf),
+    ChooseAnotherIde,
+    OpenExportModal,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_graph_canvas(
+    ui: &mut Ui,
+    graph: &mut ProjectGraph,
+    camera: &mut CanvasCamera,
+    selected_node: &mut Option<usize>,
+    dragging_node: &mut Option<usize>,
+    context_menu: &mut Option<NodeContextMenu>,
+    overlays: &mut GraphOverlayState,
+    audit: &GraphAudit,
+    git_heatmap: &HashMap<String, FileDiffStats>,
+    diagnostics: &[CargoDiagnostic],
+    settings: &AppSettings,
+    palette: &ThemePalette,
+) -> Option<CanvasAction> {
+    let mut action = None;
+
+    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+
+    // Background & Grid
+    painter.rect_filled(rect, 0.0, palette.canvas_bg);
+    draw_grid(&painter, rect, camera, settings.canvas_grid_style, palette);
+
+    if camera.step_animation(settings.reduced_motion) {
+        ui.ctx().request_repaint();
+    }
+
+    // Zoom toward cursor
+    if response.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.1 {
+            let factor = (1.0 + scroll * 0.0018 * settings.zoom_sensitivity).clamp(0.75, 1.35);
+            let old_zoom = camera.zoom;
+            let new_zoom = (old_zoom * factor).clamp(0.15, 3.0);
+            if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                let world_before = camera.screen_to_world(rect, pointer);
+                camera.zoom = new_zoom;
+                camera.pan.x = pointer.x - rect.min.x - world_before.x * new_zoom;
+                camera.pan.y = pointer.y - rect.min.y - world_before.y * new_zoom;
+                camera.target_pan = None;
+                camera.target_zoom = None;
+            }
+        }
+    }
+
+    // Trait <-> Impl dedicated view
+    if overlays.traits_view {
+        draw_traits_view(&painter, rect, graph, camera, settings, palette);
+        // Allow pan on traits view
+        if response.dragged() {
+            camera.pan += response.drag_delta();
+        }
+        draw_overlay_bar(ui, rect, overlays, settings, palette, &mut action);
+        draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+        return action;
+    }
+
+    // Precompute diagnostic counts per rel_path
+    let mut diag_counts: HashMap<&str, (usize, usize)> = HashMap::new();
+    for d in diagnostics {
+        if let Some(rel) = d.file_rel.as_deref() {
+            let entry = diag_counts.entry(rel).or_insert((0, 0));
+            match d.level {
+                DiagLevel::Error => entry.0 += 1,
+                DiagLevel::Warning => entry.1 += 1,
+                DiagLevel::Note => {}
+            }
+        }
+    }
+
+    let card_w = settings.node_density.card_width();
+    let max_syms = settings.node_density.max_symbols_shown();
+    let node_rects: Vec<(usize, Rect)> = graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let shown_syms = node
+                .symbols
+                .iter()
+                .filter(|s| settings.show_private_symbols || s.is_pub)
+                .count()
+                .min(max_syms);
+            let card_h = if camera.zoom < 0.45 {
+                72.0
+            } else {
+                82.0 + (shown_syms as f32) * 18.0
+            };
+            let min = camera.world_to_screen(rect, node.pos);
+            let r = Rect::from_min_size(min, Vec2::new(card_w * camera.zoom, card_h * camera.zoom));
+            (node.id, r)
+        })
+        .collect();
+
+    // Pointer interaction for nodes & canvas pan (only when canvas itself is hovered, preventing Area/popup bleed)
+    let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+    let hovered_node = if response.hovered() || dragging_node.is_some() {
+        pointer_pos.and_then(|pos| {
+            node_rects
+                .iter()
+                .rev()
+                .find(|(_, r)| r.contains(pos))
+                .map(|(id, _)| *id)
+        })
+    } else {
+        None
+    };
+
+    if response.drag_started() {
+        if let Some(nid) = hovered_node {
+            *dragging_node = Some(nid);
+            *selected_node = Some(nid);
+            *context_menu = None;
+        }
+    }
+    if response.dragged() {
+        let delta = response.drag_delta();
+        if let Some(nid) = *dragging_node {
+            if let Some(node) = graph.nodes.get_mut(nid) {
+                node.pos += delta / camera.zoom;
+                node.pinned = true;
+            }
+        } else {
+            camera.pan += delta;
+            camera.target_pan = None;
+        }
+    }
+    if response.drag_stopped() {
+        *dragging_node = None;
+    }
+
+    if response.clicked() {
+        if let Some(nid) = hovered_node {
+            *selected_node = Some(nid);
+            action = Some(CanvasAction::SelectNode(nid));
+            if let Some(pos) = pointer_pos {
+                let clamped = Pos2::new(
+                    pos.x.min((rect.max.x - 240.0).max(rect.min.x)),
+                    pos.y.min((rect.max.y - 240.0).max(rect.min.y)),
+                );
+                *context_menu = Some(NodeContextMenu {
+                    node_id: nid,
+                    screen_pos: clamped,
+                });
+            }
+        } else {
+            *context_menu = None;
+        }
+    }
+    if response.secondary_clicked() {
+        if let Some(nid) = hovered_node {
+            *selected_node = Some(nid);
+            if let Some(pos) = pointer_pos {
+                let clamped = Pos2::new(
+                    pos.x.min((rect.max.x - 240.0).max(rect.min.x)),
+                    pos.y.min((rect.max.y - 240.0).max(rect.min.y)),
+                );
+                *context_menu = Some(NodeContextMenu {
+                    node_id: nid,
+                    screen_pos: clamped,
+                });
+            }
+        } else {
+            *context_menu = None;
+        }
+    }
+
+    // Draw edges
+    let rect_map: HashMap<usize, Rect> = node_rects.iter().copied().collect();
+    for edge in &graph.edges {
+        let (Some(&r_from), Some(&r_to)) = (rect_map.get(&edge.from), rect_map.get(&edge.to))
+        else {
+            continue;
+        };
+        if !rect.intersects(r_from.union(r_to)) {
+            continue;
+        }
+
+        let is_cycle = overlays.audit_cycles && audit.cyclic_edges.contains(&(edge.from, edge.to));
+        let mut alpha = 0.72f32;
+        let mut color = match edge.kind {
+            EdgeKind::ModuleDecl => palette.accent,
+            EdgeKind::Import => palette.crate_color,
+            EdgeKind::Call => palette.fn_color,
+            EdgeKind::TraitImpl => palette.trait_color,
+        };
+
+        if let (true, Some(blast)) = (overlays.blast_radius_active, &overlays.blast_radius) {
+            if edge.to == blast.center || blast.callers.contains(&edge.from) && blast.contains(edge.to) {
+                color = palette.crate_color;
+                alpha = 0.95;
+            } else if edge.from == blast.center || blast.callees.contains(&edge.to) && blast.contains(edge.from) {
+                color = palette.fn_color;
+                alpha = 0.95;
+            } else {
+                alpha = 0.12;
+            }
+        }
+
+        if is_cycle {
+            color = palette.error;
+            alpha = 0.95;
+        }
+
+        let start = Pos2::new(r_from.max.x, r_from.center().y);
+        let end = Pos2::new(r_to.min.x, r_to.center().y);
+        let stroke_color = Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            (alpha * 255.0) as u8,
+        );
+        let thickness = (settings.edge_thickness * camera.zoom.clamp(0.5, 1.4)).max(1.0);
+        draw_edge(
+            &painter,
+            start,
+            end,
+            Stroke::new(thickness, stroke_color),
+            settings.edge_style,
+            is_cycle,
+        );
+    }
+
+    // Draw nodes (with viewport frustum culling)
+    let corner = CornerRadius::same((settings.card_corner_radius * camera.zoom).clamp(2.0, 14.0) as u8);
+    for (nid, nrect) in &node_rects {
+        if !rect.intersects(*nrect) {
+            continue;
+        }
+        let Some(node) = graph.nodes.get(*nid) else {
+            continue;
+        };
+
+        let is_selected = *selected_node == Some(*nid);
+        let mut dimmed = false;
+        let mut border_color = match node.kind {
+            NodeKind::Entry => palette.entry_color,
+            NodeKind::Crate => palette.crate_color,
+            NodeKind::Module => palette.module_color,
+            NodeKind::File => palette.border_strong,
+        };
+
+        if let (true, Some(blast)) = (overlays.blast_radius_active, &overlays.blast_radius) {
+            if *nid == blast.center {
+                border_color = palette.accent;
+            } else if blast.callers.contains(nid) {
+                border_color = palette.crate_color;
+            } else if blast.callees.contains(nid) {
+                border_color = palette.fn_color;
+            } else {
+                dimmed = true;
+            }
+        }
+
+        if overlays.git_heatmap_active {
+            if let Some(diff) = git_heatmap.get(&node.rel_path) {
+                border_color = match diff.status {
+                    GitFileStatus::Added => palette.success,
+                    GitFileStatus::Modified => palette.warning,
+                    GitFileStatus::Removed => palette.error,
+                    GitFileStatus::Unchanged => palette.border,
+                };
+            }
+        }
+
+        if overlays.audit_unsafe && node.unsafe_count > 0 {
+            border_color = palette.error;
+        } else if overlays.audit_complexity && node.complexity >= 20 {
+            border_color = palette.warning;
+        } else if overlays.audit_orphans && audit.orphan_nodes.contains(nid) {
+            dimmed = true;
+        }
+
+        if is_selected {
+            border_color = palette.accent;
+        }
+
+        let card_bg = if dimmed {
+            Color32::from_rgba_unmultiplied(
+                palette.card_bg.r(),
+                palette.card_bg.g(),
+                palette.card_bg.b(),
+                105,
+            )
+        } else {
+            palette.card_bg
+        };
+
+        // Subtle selection glow
+        if (is_selected || node.kind == NodeKind::Entry) && settings.enable_glow && !dimmed {
+            let glow = Color32::from_rgba_unmultiplied(
+                border_color.r(),
+                border_color.g(),
+                border_color.b(),
+                42,
+            );
+            painter.rect_stroke(
+                nrect.expand(3.0),
+                corner,
+                Stroke::new(3.5_f32, glow),
+                StrokeKind::Outside,
+            );
+        }
+
+        painter.rect_filled(*nrect, corner, card_bg);
+        painter.rect_stroke(
+            *nrect,
+            corner,
+            Stroke::new(if is_selected { 2.2 } else { 1.3_f32 }, border_color),
+            StrokeKind::Inside,
+        );
+
+        // Header bar
+        let header_h = (30.0 * camera.zoom).min(nrect.height());
+        let header_rect = Rect::from_min_size(nrect.min, Vec2::new(nrect.width(), header_h));
+        let header_bg = if dimmed {
+            card_bg
+        } else {
+            palette.card_header_bg
+        };
+        painter.rect_filled(header_rect, corner, header_bg);
+
+        let text_alpha = if dimmed { 110 } else { 255 };
+        let title_col = Color32::from_rgba_unmultiplied(
+            palette.text_primary.r(),
+            palette.text_primary.g(),
+            palette.text_primary.b(),
+            text_alpha,
+        );
+        let muted_col = Color32::from_rgba_unmultiplied(
+            palette.text_muted.r(),
+            palette.text_muted.g(),
+            palette.text_muted.b(),
+            text_alpha,
+        );
+
+        let title_font = FontId::new(
+            (settings.graph_title_font_size * camera.zoom).clamp(7.0, 22.0),
+            FontFamily::Proportional,
+        );
+        let body_font = FontId::new(
+            (settings.graph_body_font_size * camera.zoom).clamp(6.5, 18.0),
+            FontFamily::Monospace,
+        );
+
+        // Clip interior text to the node card so labels never bleed outside borders
+        let card_painter = painter.with_clip_rect(nrect.intersect(rect));
+
+        // Badge + Title
+        let pad_x = 10.0 * camera.zoom;
+        let badge_text = node.kind.badge();
+        card_painter.text(
+            Pos2::new(nrect.min.x + pad_x, header_rect.center().y),
+            Align2::LEFT_CENTER,
+            format!("[{badge_text}] {}", short_filename(&node.title)),
+            title_font,
+            title_col,
+        );
+
+        // Subtitle & Metrics row
+        let sub_y = header_rect.max.y + 14.0 * camera.zoom;
+        if sub_y < nrect.max.y {
+            card_painter.text(
+                Pos2::new(nrect.min.x + pad_x, sub_y),
+                Align2::LEFT_CENTER,
+                format!("{}  •  {} LOC", node.module_path, node.loc),
+                body_font.clone(),
+                muted_col,
+            );
+        }
+
+        // Symbols preview when zoomed in enough
+        if camera.zoom >= 0.45 {
+            let mut sy = sub_y + 18.0 * camera.zoom;
+            for sym in node
+                .symbols
+                .iter()
+                .filter(|s| settings.show_private_symbols || s.is_pub)
+                .take(max_syms)
+            {
+                if sy + 8.0 * camera.zoom > nrect.max.y {
+                    break;
+                }
+                let sym_col = if sym.is_unsafe {
+                    palette.error
+                } else {
+                    match sym.kind {
+                        crate::parser::SymbolKind::Function => palette.fn_color,
+                        crate::parser::SymbolKind::Trait | crate::parser::SymbolKind::Impl => {
+                            palette.trait_color
+                        }
+                        crate::parser::SymbolKind::Struct | crate::parser::SymbolKind::Enum => {
+                            palette.struct_color
+                        }
+                        _ => palette.var_color,
+                    }
+                };
+                let sym_col = Color32::from_rgba_unmultiplied(
+                    sym_col.r(),
+                    sym_col.g(),
+                    sym_col.b(),
+                    text_alpha,
+                );
+                card_painter.text(
+                    Pos2::new(nrect.min.x + pad_x, sy),
+                    Align2::LEFT_CENTER,
+                    format!("• {} {}", sym.kind.badge(), truncate(&sym.name, 26)),
+                    body_font.clone(),
+                    sym_col,
+                );
+                sy += 17.5 * camera.zoom;
+            }
+        }
+
+        // Top-right status pills (Cargo diagnostics / Unsafe / Git diff / Parse error)
+        let mut pill_x = nrect.max.x - 6.0 * camera.zoom;
+        let pill_y = nrect.min.y - 8.0 * camera.zoom;
+
+        if let Some(&(errs, warns)) = diag_counts.get(node.rel_path.as_str()) {
+            if errs > 0 {
+                pill_x = draw_pill(&painter, pill_x, pill_y, &format!("{errs} err"), palette.error, camera.zoom);
+            }
+            if warns > 0 {
+                pill_x = draw_pill(&painter, pill_x, pill_y, &format!("{warns} warn"), palette.warning, camera.zoom);
+            }
+        }
+        if overlays.audit_unsafe && node.unsafe_count > 0 {
+            pill_x = draw_pill(
+                &painter,
+                pill_x,
+                pill_y,
+                &format!("{} unsafe", node.unsafe_count),
+                palette.error,
+                camera.zoom,
+            );
+        }
+        if overlays.git_heatmap_active {
+            if let Some(diff) = git_heatmap.get(&node.rel_path) {
+                let col = match diff.status {
+                    GitFileStatus::Added => palette.success,
+                    GitFileStatus::Modified => palette.warning,
+                    GitFileStatus::Removed => palette.error,
+                    GitFileStatus::Unchanged => palette.text_muted,
+                };
+                let label = format!("+{} -{}", diff.added, diff.deleted);
+                let _ = draw_pill(&painter, pill_x, pill_y, &label, col, camera.zoom);
+            }
+        } else if node.parse_error.is_some() {
+            let _ = draw_pill(&painter, pill_x, pill_y, "syntax err", palette.error, camera.zoom);
+        }
+    }
+
+    // Floating top overlay pills
+    draw_overlay_bar(ui, rect, overlays, settings, palette, &mut action);
+
+    // Floating minimap & zoom controls
+    draw_minimap(ui, &painter, rect, graph, camera, card_w, palette);
+    draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+
+    // Floating Left/Right-Click Context Menu ("Open With" as #1 option!)
+    if let Some(menu) = context_menu.clone() {
+        if let Some(node) = graph.nodes.get(menu.node_id) {
+            let mut close_menu = false;
+            egui::Area::new(egui::Id::new("node_context_menu"))
+                .fixed_pos(menu.screen_pos)
+                .constrain_to(ui.ctx().screen_rect())
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(palette.elevated_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(210.0);
+
+                            // FIRST OPTION: "Open With >" submenu
+                            ui.menu_button(
+                                egui::RichText::new("Open With  ▶")
+                                    .strong()
+                                    .color(palette.accent),
+                                |ui| {
+                                    ui.set_min_width(200.0);
+                                    if settings.external_ides.is_empty() {
+                                        ui.label("No external IDEs detected");
+                                    } else {
+                                        for ide in &settings.external_ides {
+                                            let label = if ide.is_default {
+                                                format!("{}  (Default)", ide.name)
+                                            } else {
+                                                ide.name.clone()
+                                            };
+                                            if ui.button(label).clicked() {
+                                                action = Some(CanvasAction::OpenInIde {
+                                                    ide_id: ide.id.clone(),
+                                                    path: node.file_path.clone(),
+                                                    line: 1,
+                                                });
+                                                close_menu = true;
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("Configure / Add IDE...").clicked() {
+                                        action = Some(CanvasAction::ChooseAnotherIde);
+                                        close_menu = true;
+                                        ui.close_menu();
+                                    }
+                                },
+                            );
+
+                            ui.separator();
+
+                            if ui.button("Open in Built-in Editor").clicked() {
+                                action = Some(CanvasAction::OpenInEditor {
+                                    path: node.file_path.clone(),
+                                    line: 1,
+                                });
+                                close_menu = true;
+                            }
+                            if ui.button("Focus Blast Radius").clicked() {
+                                action = Some(CanvasAction::FocusBlastRadius(node.id));
+                                close_menu = true;
+                            }
+                            if ui.button("View Git History").clicked() {
+                                action = Some(CanvasAction::ViewGitHistory(node.rel_path.clone()));
+                                close_menu = true;
+                            }
+                            ui.separator();
+                            if ui.button("Copy Relative Path").clicked() {
+                                action = Some(CanvasAction::CopyPath(node.rel_path.clone()));
+                                close_menu = true;
+                            }
+                            if ui.button("Reveal in File Explorer").clicked() {
+                                action = Some(CanvasAction::RevealInExplorer(node.file_path.clone()));
+                                close_menu = true;
+                            }
+                        });
+                });
+            if close_menu || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *context_menu = None;
+            }
+        }
+    }
+
+    action
+}
+
+fn draw_grid(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera: &CanvasCamera,
+    style: CanvasGridStyle,
+    palette: &ThemePalette,
+) {
+    if style == CanvasGridStyle::Solid {
+        return;
+    }
+    let step = (28.0 * camera.zoom).clamp(12.0, 80.0);
+    let ox = camera.pan.x.rem_euclid(step);
+    let oy = camera.pan.y.rem_euclid(step);
+
+    match style {
+        CanvasGridStyle::Dots => {
+            let mut x = rect.min.x + ox;
+            while x < rect.max.x {
+                let mut y = rect.min.y + oy;
+                while y < rect.max.y {
+                    painter.circle_filled(Pos2::new(x, y), 1.2, palette.canvas_grid);
+                    y += step;
+                }
+                x += step;
+            }
+        }
+        CanvasGridStyle::Lines => {
+            let stroke = Stroke::new(1.0_f32, palette.canvas_grid);
+            let mut x = rect.min.x + ox;
+            while x < rect.max.x {
+                painter.line_segment([Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)], stroke);
+                x += step;
+            }
+            let mut y = rect.min.y + oy;
+            while y < rect.max.y {
+                painter.line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)], stroke);
+                y += step;
+            }
+        }
+        CanvasGridStyle::Solid => {}
+    }
+}
+
+fn draw_edge(
+    painter: &egui::Painter,
+    start: Pos2,
+    end: Pos2,
+    stroke: Stroke,
+    style: EdgeStyle,
+    dashed: bool,
+) {
+    let points: Vec<Pos2> = match style {
+        EdgeStyle::Straight => vec![start, end],
+        EdgeStyle::Orthogonal => {
+            let mid_x = (start.x + end.x) * 0.5;
+            vec![start, Pos2::new(mid_x, start.y), Pos2::new(mid_x, end.y), end]
+        }
+        EdgeStyle::Bezier => {
+            let dx = ((end.x - start.x).abs() * 0.5).max(50.0);
+            let c1 = Pos2::new(start.x + dx, start.y);
+            let c2 = Pos2::new(end.x - dx, end.y);
+            let steps = 18;
+            (0..=steps)
+                .map(|i| {
+                    let t = i as f32 / steps as f32;
+                    let mt = 1.0 - t;
+                    let x = mt * mt * mt * start.x
+                        + 3.0 * mt * mt * t * c1.x
+                        + 3.0 * mt * t * t * c2.x
+                        + t * t * t * end.x;
+                    let y = mt * mt * mt * start.y
+                        + 3.0 * mt * mt * t * c1.y
+                        + 3.0 * mt * t * t * c2.y
+                        + t * t * t * end.y;
+                    Pos2::new(x, y)
+                })
+                .collect()
+        }
+    };
+
+    if dashed {
+        for pair in points.windows(2).step_by(2) {
+            painter.line_segment([pair[0], pair[1]], stroke);
+        }
+    } else {
+        painter.add(egui::Shape::line(points.clone(), stroke));
+    }
+
+    // Arrowhead
+    if points.len() >= 2 {
+        let prev = points[points.len() - 2];
+        let dir = (end - prev).normalized();
+        let perp = Vec2::new(-dir.y, dir.x);
+        let tip = end;
+        let left = tip - dir * 8.0 + perp * 4.5;
+        let right = tip - dir * 8.0 - perp * 4.5;
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, left, right],
+            stroke.color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn draw_pill(
+    painter: &egui::Painter,
+    right_x: f32,
+    center_y: f32,
+    text: &str,
+    bg: Color32,
+    zoom: f32,
+) -> f32 {
+    let font = FontId::new((10.5 * zoom).clamp(7.0, 14.0), FontFamily::Monospace);
+    let approx_w = (text.len() as f32) * (6.5 * zoom).clamp(4.5, 9.0) + 12.0 * zoom;
+    let h = (18.0 * zoom).clamp(12.0, 24.0);
+    let r = Rect::from_min_size(Pos2::new(right_x - approx_w, center_y - h * 0.5), Vec2::new(approx_w, h));
+    painter.rect_filled(r, CornerRadius::same(9), bg);
+    painter.text(r.center(), Align2::CENTER_CENTER, text, font, Color32::WHITE);
+    r.min.x - 6.0 * zoom
+}
+
+fn draw_overlay_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    overlays: &mut GraphOverlayState,
+    _settings: &AppSettings,
+    palette: &ThemePalette,
+    action: &mut Option<CanvasAction>,
+) {
+    egui::Area::new(egui::Id::new("canvas_overlay_bar"))
+        .fixed_pos(rect.min + Vec2::new(14.0, 12.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(palette.panel_bg)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.toggle_value(&mut overlays.git_heatmap_active, "Git Heatmap");
+                        ui.toggle_value(&mut overlays.audit_unsafe, "unsafe");
+                        ui.toggle_value(&mut overlays.audit_complexity, "Complexity");
+                        ui.toggle_value(&mut overlays.audit_cycles, "Cycles");
+                        ui.toggle_value(&mut overlays.audit_orphans, "Unused");
+                        ui.separator();
+                        ui.toggle_value(&mut overlays.traits_view, "Trait ↔ Impl");
+                        if overlays.blast_radius_active {
+                            if ui
+                                .button(egui::RichText::new("Reset Focus ×").color(palette.accent))
+                                .clicked()
+                            {
+                                overlays.blast_radius_active = false;
+                                overlays.blast_radius = None;
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Export ↗").clicked() {
+                            *action = Some(CanvasAction::OpenExportModal);
+                        }
+                    });
+                });
+        });
+}
+
+fn draw_minimap(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    graph: &ProjectGraph,
+    camera: &mut CanvasCamera,
+    card_w: f32,
+    palette: &ThemePalette,
+) {
+    if graph.nodes.is_empty() || rect.width() < 360.0 || rect.height() < 260.0 {
+        return;
+    }
+    let map_size = Vec2::new(176.0, 112.0);
+    let map_rect = Rect::from_min_size(
+        Pos2::new(rect.max.x - map_size.x - 16.0, rect.max.y - map_size.y - 54.0),
+        map_size,
+    );
+    painter.rect_filled(map_rect, CornerRadius::same(8), palette.panel_bg);
+    painter.rect_stroke(map_rect, CornerRadius::same(8), Stroke::new(1.0_f32, palette.border), StrokeKind::Inside);
+
+    let min_x = graph.nodes.iter().map(|n| n.pos.x).fold(f32::INFINITY, f32::min) - 40.0;
+    let min_y = graph.nodes.iter().map(|n| n.pos.y).fold(f32::INFINITY, f32::min) - 40.0;
+    let max_x = graph.nodes.iter().map(|n| n.pos.x + card_w).fold(f32::NEG_INFINITY, f32::max) + 40.0;
+    let max_y = graph.nodes.iter().map(|n| n.pos.y + 140.0).fold(f32::NEG_INFINITY, f32::max) + 40.0;
+    let gw = (max_x - min_x).max(1.0);
+    let gh = (max_y - min_y).max(1.0);
+
+    for node in &graph.nodes {
+        let nx = map_rect.min.x + ((node.pos.x - min_x) / gw) * map_rect.width();
+        let ny = map_rect.min.y + ((node.pos.y - min_y) / gh) * map_rect.height();
+        let col = if node.kind == NodeKind::Entry {
+            palette.entry_color
+        } else {
+            palette.crate_color
+        };
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(nx, ny), Vec2::new(6.0, 4.0)),
+            CornerRadius::same(1),
+            col,
+        );
+    }
+
+    // Click on minimap to pan camera
+    let resp = ui.interact(map_rect, egui::Id::new("graph_minimap"), Sense::click_and_drag());
+    if resp.clicked() || resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let rx = (pos.x - map_rect.min.x) / map_rect.width();
+            let ry = (pos.y - map_rect.min.y) / map_rect.height();
+            let world_target = Pos2::new(min_x + rx * gw, min_y + ry * gh);
+            camera.pan = Vec2::new(
+                rect.width() * 0.5 - world_target.x * camera.zoom,
+                rect.height() * 0.5 - world_target.y * camera.zoom,
+            );
+            camera.target_pan = None;
+        }
+    }
+}
+
+fn draw_zoom_controls(
+    ui: &mut Ui,
+    rect: Rect,
+    camera: &mut CanvasCamera,
+    graph: &ProjectGraph,
+    settings: &AppSettings,
+    palette: &ThemePalette,
+) {
+    egui::Area::new(egui::Id::new("canvas_zoom_controls"))
+        .fixed_pos(Pos2::new(rect.max.x - 192.0, rect.max.y - 44.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(palette.panel_bg)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.small_button(" - ").clicked() {
+                            camera.zoom = (camera.zoom * 0.85).clamp(0.15, 3.0);
+                        }
+                        ui.label(format!("{:.0}%", camera.zoom * 100.0));
+                        if ui.small_button(" + ").clicked() {
+                            camera.zoom = (camera.zoom * 1.18).clamp(0.15, 3.0);
+                        }
+                        if ui.small_button("Fit").clicked() {
+                            camera.fit_graph(rect, graph, settings.node_density.card_width());
+                        }
+                    });
+                });
+        });
+}
+
+fn draw_traits_view(
+    painter: &egui::Painter,
+    rect: Rect,
+    graph: &ProjectGraph,
+    camera: &CanvasCamera,
+    settings: &AppSettings,
+    palette: &ThemePalette,
+) {
+    let mut grouped: BTreeMap<&str, Vec<&crate::parser::TraitImplInfo>> = BTreeMap::new();
+    for ti in &graph.trait_impls {
+        grouped.entry(ti.trait_name.as_str()).or_default().push(ti);
+    }
+
+    if grouped.is_empty() {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "No `impl Trait for Type` blocks found in this project.",
+            FontId::new(15.0, FontFamily::Proportional),
+            palette.text_muted,
+        );
+        return;
+    }
+
+    let mut y_cursor = 60.0f32;
+    let card_w = 240.0f32;
+    let corner = CornerRadius::same(8);
+
+    for (trait_name, impls) in grouped {
+        let trait_pos = camera.world_to_screen(rect, Pos2::new(60.0, y_cursor));
+        let trait_rect = Rect::from_min_size(trait_pos, Vec2::new(card_w * camera.zoom, 68.0 * camera.zoom));
+
+        painter.rect_filled(trait_rect, corner, palette.card_bg);
+        painter.rect_stroke(trait_rect, corner, Stroke::new(1.8_f32, palette.trait_color), StrokeKind::Inside);
+        painter.text(
+            trait_rect.center(),
+            Align2::CENTER_CENTER,
+            format!("trait {trait_name}"),
+            FontId::new((13.5 * camera.zoom).clamp(8.0, 20.0), FontFamily::Monospace),
+            palette.trait_color,
+        );
+
+        for (idx, ti) in impls.iter().enumerate() {
+            let iy = y_cursor + (idx as f32) * 84.0;
+            let ipos = camera.world_to_screen(rect, Pos2::new(420.0, iy));
+            let irect = Rect::from_min_size(ipos, Vec2::new(card_w * camera.zoom, 64.0 * camera.zoom));
+            draw_edge(
+                painter,
+                Pos2::new(trait_rect.max.x, trait_rect.center().y),
+                Pos2::new(irect.min.x, irect.center().y),
+                Stroke::new(2.0 * camera.zoom.clamp(0.5, 1.3), palette.trait_color),
+                settings.edge_style,
+                true,
+            );
+            painter.rect_filled(irect, corner, palette.card_bg);
+            painter.rect_stroke(irect, corner, Stroke::new(1.3_f32, palette.struct_color), StrokeKind::Inside);
+            painter.text(
+                Pos2::new(irect.min.x + 12.0 * camera.zoom, irect.min.y + 22.0 * camera.zoom),
+                Align2::LEFT_CENTER,
+                format!("struct {}", ti.target_type),
+                FontId::new((13.0 * camera.zoom).clamp(8.0, 18.0), FontFamily::Monospace),
+                palette.text_primary,
+            );
+            painter.text(
+                Pos2::new(irect.min.x + 12.0 * camera.zoom, irect.min.y + 44.0 * camera.zoom),
+                Align2::LEFT_CENTER,
+                format!("{} ({} methods)", short_filename(&ti.rel_path), ti.methods.len()),
+                FontId::new((10.5 * camera.zoom).clamp(7.0, 15.0), FontFamily::Monospace),
+                palette.text_muted,
+            );
+        }
+
+        y_cursor += (impls.len().max(1) as f32) * 88.0 + 40.0;
+    }
+}
+
+fn short_filename(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}

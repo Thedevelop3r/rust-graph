@@ -1,0 +1,1373 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use egui::{Align, CornerRadius, Frame, Key, Layout, RichText, Stroke, Ui};
+
+use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
+use crate::config::{AppSettings, LayoutAlgorithm, RecentProject};
+use crate::export::{ExportOptions, export_diagram_to_file};
+use crate::git::{
+    FileDiffStats, compute_diff_rows, current_branch, is_git_repo, load_file_at_commit,
+    load_file_blame, load_file_history, load_git_heatmap,
+};
+use crate::graph::analysis::{compute_audit, compute_blast_radius};
+use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
+use crate::ide::{merge_detected_ides, open_in_ide, reveal_in_explorer};
+use crate::parser::workspace::{normalize_project_root, parse_workspace};
+use crate::theme::{ThemePalette, apply_fonts, apply_theme};
+use crate::ui::code_editor::{
+    EditorAction, EditorTab, format_file_with_rustfmt, show_code_editor,
+};
+use crate::ui::crates_view::{CratesViewState, show_crates_view};
+use crate::ui::git_history_view::{GitHistoryAction, GitHistoryState, show_git_history_view};
+use crate::ui::graph_canvas::{
+    CanvasAction, CanvasCamera, GraphOverlayState, NodeContextMenu, show_graph_canvas,
+};
+use crate::ui::modals::{
+    CommandPaletteState, DiagDrawerAction, ExportModalAction, PaletteAction, SettingsModalAction,
+    SettingsModalState, show_command_palette, show_diagnostics_drawer, show_export_modal,
+    show_settings_modal,
+};
+use crate::ui::welcome_hub::{HubAction, show_welcome_hub};
+use crate::watcher::ProjectWatcher;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainTab {
+    Graph,
+    Code,
+    GitHistory,
+    Crates,
+    Symbols,
+}
+
+impl MainTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Graph => "Graph",
+            Self::Code => "Code",
+            Self::GitHistory => "Git History",
+            Self::Crates => "Crates",
+            Self::Symbols => "Symbols",
+        }
+    }
+}
+
+struct ParseJobResult {
+    graph: ProjectGraph,
+    audit: GraphAudit,
+    git_branch: Option<String>,
+    is_git: bool,
+    git_heatmap: HashMap<String, FileDiffStats>,
+}
+
+pub struct RustGraphApp {
+    settings: AppSettings,
+    palette: ThemePalette,
+    active_tab: MainTab,
+    show_hub: bool,
+
+    // Loaded project data
+    graph: Option<ProjectGraph>,
+    audit: GraphAudit,
+    git_branch: Option<String>,
+    git_heatmap: HashMap<String, FileDiffStats>,
+    loading_project: bool,
+
+    // Canvas state
+    camera: CanvasCamera,
+    selected_node: Option<usize>,
+    dragging_node: Option<usize>,
+    context_menu: Option<NodeContextMenu>,
+    overlays: GraphOverlayState,
+    needs_initial_fit: bool,
+    last_canvas_rect: egui::Rect,
+    sidebar_filter: String,
+    symbols_filter: String,
+
+    // Built-in editor state
+    editor_tabs: Vec<EditorTab>,
+    active_editor_idx: usize,
+    show_split_outline: bool,
+
+    // Git history & Crates states
+    git_history: GitHistoryState,
+    crates_state: CratesViewState,
+
+    // Modals & Drawers
+    palette_state: CommandPaletteState,
+    settings_modal: SettingsModalState,
+    export_modal_open: bool,
+    export_options: ExportOptions,
+    show_diag_drawer: bool,
+    show_diag_raw: bool,
+    cargo_running: bool,
+    cargo_result: CargoRunResult,
+
+    // Background workers & watcher
+    parse_tx: Sender<Result<ParseJobResult, String>>,
+    parse_rx: Receiver<Result<ParseJobResult, String>>,
+    cargo_tx: Sender<CargoRunResult>,
+    cargo_rx: Receiver<CargoRunResult>,
+    watcher_tx: Sender<Vec<PathBuf>>,
+    watcher_rx: Receiver<Vec<PathBuf>>,
+    _watcher: Option<ProjectWatcher>,
+
+    // Toast feedback
+    toast: Option<(String, Instant)>,
+}
+
+impl RustGraphApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut settings = AppSettings::load();
+        merge_detected_ides(&mut settings.external_ides);
+        let _ = settings.save();
+
+        apply_fonts(&cc.egui_ctx, &settings);
+        let palette = apply_theme(&cc.egui_ctx, &settings);
+
+        let (parse_tx, parse_rx) = unbounded();
+        let (cargo_tx, cargo_rx) = unbounded();
+        let (watcher_tx, watcher_rx) = unbounded();
+
+        Self {
+            settings,
+            palette,
+            active_tab: MainTab::Graph,
+            show_hub: true,
+            graph: None,
+            audit: GraphAudit::default(),
+            git_branch: None,
+            git_heatmap: HashMap::new(),
+            loading_project: false,
+            camera: CanvasCamera::default(),
+            selected_node: None,
+            dragging_node: None,
+            context_menu: None,
+            overlays: GraphOverlayState::default(),
+            needs_initial_fit: false,
+            last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)),
+            sidebar_filter: String::new(),
+            symbols_filter: String::new(),
+            editor_tabs: Vec::new(),
+            active_editor_idx: 0,
+            show_split_outline: true,
+            git_history: GitHistoryState::default(),
+            crates_state: CratesViewState::default(),
+            palette_state: CommandPaletteState::default(),
+            settings_modal: SettingsModalState::default(),
+            export_modal_open: false,
+            export_options: ExportOptions::default(),
+            show_diag_drawer: false,
+            show_diag_raw: false,
+            cargo_running: false,
+            cargo_result: CargoRunResult::default(),
+            parse_tx,
+            parse_rx,
+            cargo_tx,
+            cargo_rx,
+            watcher_tx,
+            watcher_rx,
+            _watcher: None,
+            toast: None,
+        }
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    fn open_project(&mut self, input_path: PathBuf) {
+        let root = normalize_project_root(&input_path);
+        if !root.exists() {
+            self.show_toast(format!("Path does not exist: {}", root.display()));
+            return;
+        }
+        self.loading_project = true;
+        self.show_hub = false;
+        self.selected_node = None;
+        self.context_menu = None;
+        self.overlays.blast_radius_active = false;
+        self.overlays.blast_radius = None;
+
+        // Restart file watcher
+        self._watcher = ProjectWatcher::start(
+            &root,
+            self.settings.watcher_debounce_ms,
+            self.watcher_tx.clone(),
+        )
+        .ok();
+
+        let tx = self.parse_tx.clone();
+        let layout = self.settings.default_layout;
+        let enable_git = self.settings.enable_git_indexing;
+
+        thread::spawn(move || {
+            let res = parse_workspace(&root)
+                .map(|ws| {
+                    let graph = build_project_graph(ws, layout);
+                    let audit = compute_audit(&graph);
+                    let is_git = enable_git && is_git_repo(&graph.root);
+                    let git_branch = if is_git {
+                        current_branch(&graph.root)
+                    } else {
+                        None
+                    };
+                    let git_heatmap = if is_git {
+                        load_git_heatmap(&graph.root)
+                    } else {
+                        HashMap::new()
+                    };
+                    ParseJobResult {
+                        graph,
+                        audit,
+                        git_branch,
+                        is_git,
+                        git_heatmap,
+                    }
+                })
+                .map_err(|e| format!("Failed to parse project: {e}"));
+            let _ = tx.send(res);
+        });
+    }
+
+    fn poll_background_workers(&mut self, ctx: &egui::Context) {
+        while let Ok(res) = self.parse_rx.try_recv() {
+            self.loading_project = false;
+            match res {
+                Ok(job) => {
+                    let recent = RecentProject {
+                        path: job.graph.root.clone(),
+                        name: job.graph.name.clone(),
+                        last_opened_unix: chrono::Utc::now().timestamp(),
+                        crate_count: job.graph.workspace_crate_count().max(1),
+                        file_count: job.graph.nodes.len(),
+                        git_branch: job.git_branch.clone(),
+                        pinned: false,
+                    };
+                    self.settings.upsert_recent_project(recent);
+                    let _ = self.settings.save();
+
+                    self.git_history.is_git_repo = job.is_git;
+                    self.git_branch = job.git_branch;
+                    self.git_heatmap = job.git_heatmap;
+                    self.audit = job.audit;
+                    self.graph = Some(job.graph);
+                    self.needs_initial_fit = true;
+                    ctx.request_repaint();
+                }
+                Err(err) => {
+                    self.show_toast(err);
+                }
+            }
+        }
+
+        while let Ok(res) = self.cargo_rx.try_recv() {
+            self.cargo_running = false;
+            let errs = res
+                .diagnostics
+                .iter()
+                .filter(|d| d.level == crate::cargo_diag::DiagLevel::Error)
+                .count();
+            let warns = res
+                .diagnostics
+                .iter()
+                .filter(|d| d.level == crate::cargo_diag::DiagLevel::Warning)
+                .count();
+            self.show_toast(format!(
+                "{} finished: {} errors, {} warnings",
+                res.command_label, errs, warns
+            ));
+            self.cargo_result = res;
+            self.show_diag_drawer = true;
+            ctx.request_repaint();
+        }
+
+        while let Ok(changed_paths) = self.watcher_rx.try_recv() {
+            // Notify open editor tabs of external changes
+            for tab in &mut self.editor_tabs {
+                if changed_paths.iter().any(|p| p == &tab.path) {
+                    if let Ok(disk) = fs::read_to_string(&tab.path) {
+                        if disk != tab.content {
+                            if tab.is_dirty() {
+                                tab.external_change_detected = true;
+                            } else {
+                                tab.content = disk.clone();
+                                tab.saved_content = disk;
+                            }
+                        }
+                    }
+                }
+            }
+            if self.settings.auto_reload_on_save && !self.loading_project {
+                if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
+                    self.open_project(root);
+                }
+            }
+        }
+    }
+
+    fn open_file_in_editor(&mut self, path: &Path, line: usize) {
+        if let Some(idx) = self.editor_tabs.iter().position(|t| t.path == path) {
+            self.active_editor_idx = idx;
+            self.editor_tabs[idx].cursor_line = line;
+            self.active_tab = MainTab::Code;
+            return;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            self.show_toast(format!("Could not read {}", path.display()));
+            return;
+        };
+        let rel_path = self
+            .graph
+            .as_ref()
+            .and_then(|g| path.strip_prefix(&g.root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
+
+        let blame = if let Some(g) = &self.graph {
+            load_file_blame(&g.root, &rel_path)
+        } else {
+            HashMap::new()
+        };
+
+        self.editor_tabs.push(EditorTab {
+            path: path.to_path_buf(),
+            rel_path,
+            content: content.clone(),
+            saved_content: content,
+            cursor_line: line.max(1),
+            external_change_detected: false,
+            blame,
+        });
+        self.active_editor_idx = self.editor_tabs.len() - 1;
+        self.active_tab = MainTab::Code;
+    }
+
+    fn open_git_history_for(&mut self, rel_path: String) {
+        let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        self.git_history.is_git_repo = is_git_repo(&root);
+        self.git_history.file_rel = Some(rel_path.clone());
+        self.git_history.commits = load_file_history(&root, &rel_path, 60);
+        self.git_history.selected_idx = 0;
+        self.git_history.confirm_restore = false;
+        self.load_git_diff_for_selected();
+        self.active_tab = MainTab::GitHistory;
+    }
+
+    fn load_git_diff_for_selected(&mut self) {
+        let (Some(root), Some(rel)) = (
+            self.graph.as_ref().map(|g| g.root.clone()),
+            self.git_history.file_rel.clone(),
+        ) else {
+            return;
+        };
+        if self.git_history.commits.is_empty() {
+            return;
+        }
+        let idx = self
+            .git_history
+            .selected_idx
+            .min(self.git_history.commits.len() - 1);
+        let cur_oid = self.git_history.commits[idx].oid.clone();
+        let new_content = load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
+        let old_content = if idx + 1 < self.git_history.commits.len() {
+            let prev_oid = &self.git_history.commits[idx + 1].oid;
+            load_file_at_commit(&root, prev_oid, &rel).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
+        self.git_history.old_content = old_content;
+        self.git_history.new_content = new_content;
+    }
+
+    fn launch_ide_by_id(&mut self, ide_id: &str, path: &Path, line: usize) {
+        if let Some(ide) = self
+            .settings
+            .external_ides
+            .iter()
+            .find(|i| i.id == ide_id)
+            .cloned()
+        {
+            match open_in_ide(&ide, path, line) {
+                Ok(()) => self.show_toast(format!("Opened in {}", ide.name)),
+                Err(e) => self.show_toast(format!("{e}")),
+            }
+        }
+    }
+
+    fn run_cargo(&mut self, kind: CargoRunKind) {
+        let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        if self.cargo_running {
+            return;
+        }
+        self.cargo_running = true;
+        self.show_diag_drawer = true;
+        let tx = self.cargo_tx.clone();
+        thread::spawn(move || {
+            let res = run_cargo_diagnostics(&root, kind);
+            let _ = tx.send(res);
+        });
+    }
+
+    fn show_top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top_toolbar")
+            .frame(
+                Frame::new()
+                    .fill(self.palette.panel_bg)
+                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Brand
+                    if ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new("rust-graph")
+                                    .size(16.5)
+                                    .strong()
+                                    .color(self.palette.accent),
+                            )
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text("Return to Project Hub")
+                        .clicked()
+                    {
+                        self.show_hub = true;
+                    }
+
+                    if let Some(g) = &self.graph {
+                        ui.separator();
+                        let proj_label = match &self.git_branch {
+                            Some(b) => format!("{} ({b})", g.name),
+                            None => g.name.clone(),
+                        };
+                        if ui.button(proj_label).on_hover_text("Switch Project").clicked() {
+                            self.show_hub = !self.show_hub;
+                        }
+
+                        if !self.show_hub {
+                            ui.separator();
+                            for tab in [
+                                MainTab::Graph,
+                                MainTab::Code,
+                                MainTab::GitHistory,
+                                MainTab::Crates,
+                                MainTab::Symbols,
+                            ] {
+                                let active = self.active_tab == tab;
+                                if ui.selectable_label(active, tab.label()).clicked() {
+                                    self.active_tab = tab;
+                                }
+                            }
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Settings").clicked() {
+                            self.settings_modal.open = true;
+                        }
+
+                        let theme_label = if self.palette.is_dark { "Dark" } else { "Light" };
+                        if ui.button(theme_label).on_hover_text("Toggle Dark / Light Theme").clicked() {
+                            self.settings.theme_mode.toggle();
+                            self.palette = apply_theme(ctx, &self.settings);
+                            let _ = self.settings.save();
+                        }
+
+                        if ui.button("+ Add Project").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.open_project(dir);
+                            }
+                        }
+
+                        if self.graph.is_some() && !self.show_hub {
+                            if ui.button("Search (Ctrl+K)").clicked() {
+                                self.palette_state.open = true;
+                            }
+
+                            ui.separator();
+                            ui.menu_button("Cargo ▼", |ui| {
+                                if ui.button("▶ cargo check").clicked() {
+                                    self.run_cargo(CargoRunKind::Check);
+                                    ui.close_menu();
+                                }
+                                if ui.button("▶ cargo clippy").clicked() {
+                                    self.run_cargo(CargoRunKind::Clippy);
+                                    ui.close_menu();
+                                }
+                                if ui.button("▶ cargo test").clicked() {
+                                    self.run_cargo(CargoRunKind::Test);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
+                            });
+
+                            // Layout selector when on Graph tab
+                            if self.active_tab == MainTab::Graph {
+                                let cur_layout = self.settings.default_layout;
+                                egui::ComboBox::from_id_salt("top_layout_combo")
+                                    .selected_text(cur_layout.label())
+                                    .width(125.0)
+                                    .show_ui(ui, |ui| {
+                                        for alg in [
+                                            LayoutAlgorithm::Hierarchical,
+                                            LayoutAlgorithm::LayeredCrates,
+                                            LayoutAlgorithm::ForceDirected,
+                                        ] {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.settings.default_layout,
+                                                    alg,
+                                                    alg.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                if let Some(g) = &mut self.graph {
+                                                    for n in &mut g.nodes {
+                                                        n.pinned = false;
+                                                    }
+                                                    apply_layout(
+                                                        g,
+                                                        alg,
+                                                        self.settings.node_density.card_width(),
+                                                    );
+                                                    self.needs_initial_fit = true;
+                                                }
+                                                let _ = self.settings.save();
+                                            }
+                                        }
+                                    });
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn show_left_sidebar(&mut self, ctx: &egui::Context) {
+        let Some(graph) = self.graph.clone() else {
+            return;
+        };
+        let mut open_editor_path: Option<PathBuf> = None;
+        let mut open_ide_req: Option<(String, PathBuf)> = None;
+        let mut open_git_rel: Option<String> = None;
+        let mut select_node_id: Option<usize> = None;
+
+        egui::SidePanel::left("project_explorer")
+            .resizable(true)
+            .default_width(self.settings.sidebar_width)
+            .min_width(180.0)
+            .max_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("PROJECT EXPLORER")
+                        .size(11.0)
+                        .strong()
+                        .color(self.palette.text_muted),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.sidebar_filter)
+                        .hint_text("Filter files...")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+
+                let filter = self.sidebar_filter.to_lowercase();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for node in &graph.nodes {
+                        if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        let selected = self.selected_node == Some(node.id);
+                        let resp = ui.selectable_label(
+                            selected,
+                            RichText::new(if node.kind == crate::graph::NodeKind::Entry {
+                                format!("★ {}", node.rel_path)
+                            } else {
+                                node.rel_path.clone()
+                            })
+                            .monospace()
+                            .size(12.0)
+                            .color(if node.kind == crate::graph::NodeKind::Entry {
+                                self.palette.entry_color
+                            } else {
+                                self.palette.text_primary
+                            }),
+                        );
+                        if resp.clicked() {
+                            select_node_id = Some(node.id);
+                            if self.active_tab == MainTab::Code {
+                                open_editor_path = Some(node.file_path.clone());
+                            } else if self.active_tab == MainTab::GitHistory {
+                                open_git_rel = Some(node.rel_path.clone());
+                            }
+                        }
+                        if resp.double_clicked() {
+                            open_editor_path = Some(node.file_path.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            ui.menu_button("Open With ▶", |ui| {
+                                for ide in &self.settings.external_ides {
+                                    if ui.button(&ide.name).clicked() {
+                                        open_ide_req = Some((ide.id.clone(), node.file_path.clone()));
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            if ui.button("Open in Built-in Editor").clicked() {
+                                open_editor_path = Some(node.file_path.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("View Git History").clicked() {
+                                open_git_rel = Some(node.rel_path.clone());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+            });
+
+        if let Some(nid) = select_node_id {
+            self.selected_node = Some(nid);
+            if let Some(n) = graph.node_by_id(nid) {
+                let card_w = self.settings.node_density.card_width();
+                let center = n.pos + egui::vec2(card_w * 0.5, 65.0);
+                self.camera
+                    .fly_to(self.last_canvas_rect, center, self.camera.zoom.max(0.85));
+            }
+        }
+        if let Some(p) = open_editor_path {
+            self.open_file_in_editor(&p, 1);
+        }
+        if let Some((ide_id, p)) = open_ide_req {
+            self.launch_ide_by_id(&ide_id, &p, 1);
+        }
+        if let Some(rel) = open_git_rel {
+            self.open_git_history_for(rel);
+        }
+    }
+
+    fn show_right_inspector(&mut self, ctx: &egui::Context) {
+        if self.active_tab != MainTab::Graph {
+            return;
+        }
+        let Some(graph) = self.graph.clone() else {
+            return;
+        };
+
+        let mut open_editor: Option<(PathBuf, usize)> = None;
+        let mut open_ide: Option<(String, PathBuf, usize)> = None;
+        let mut open_git: Option<String> = None;
+        let mut focus_node: Option<usize> = None;
+
+        egui::SidePanel::right("node_inspector")
+            .resizable(true)
+            .default_width(self.settings.inspector_width)
+            .min_width(240.0)
+            .max_width(480.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    // Audit Summary when audit toggles are active
+                    if self.overlays.audit_unsafe
+                        || self.overlays.audit_complexity
+                        || self.overlays.audit_cycles
+                        || self.overlays.audit_orphans
+                    {
+                        Frame::new()
+                            .fill(self.palette.elevated_bg)
+                            .stroke(Stroke::new(1.0_f32, self.palette.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new("Code Audit Summary").strong());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "• {} unsafe blocks in {} files",
+                                        self.audit.total_unsafe_blocks, self.audit.unsafe_file_count
+                                    ))
+                                    .small()
+                                    .color(if self.audit.total_unsafe_blocks > 0 {
+                                        self.palette.error
+                                    } else {
+                                        self.palette.success
+                                    }),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "• {} circular dependency groups",
+                                        self.audit.cycle_group_count
+                                    ))
+                                    .small()
+                                    .color(if self.audit.cycle_group_count > 0 {
+                                        self.palette.error
+                                    } else {
+                                        self.palette.success
+                                    }),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "• {} orphan / unused modules",
+                                        self.audit.orphan_nodes.len()
+                                    ))
+                                    .small()
+                                    .color(self.palette.text_secondary),
+                                );
+                            });
+                        ui.add_space(10.0);
+                    }
+
+                    // Git Heatmap summary
+                    if self.overlays.git_heatmap_active {
+                        Frame::new()
+                            .fill(self.palette.elevated_bg)
+                            .stroke(Stroke::new(1.0_f32, self.palette.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new("Git Heatmap Summary").strong());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} changed files tracked",
+                                        self.git_heatmap.len()
+                                    ))
+                                    .small()
+                                    .color(self.palette.text_secondary),
+                                );
+                            });
+                        ui.add_space(10.0);
+                    }
+
+                    // Selected Node details
+                    if let Some(nid) = self.selected_node {
+                        if let Some(node) = graph.node_by_id(nid) {
+                            ui.label(
+                                RichText::new("NODE INSPECTOR")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(self.palette.text_muted),
+                            );
+                            ui.label(RichText::new(&node.rel_path).strong().size(15.0));
+                            ui.label(
+                                RichText::new(&node.subtitle)
+                                    .monospace()
+                                    .small()
+                                    .color(self.palette.text_secondary),
+                            );
+                            ui.add_space(8.0);
+
+                            // Quick actions
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("View Code").clicked() {
+                                    open_editor = Some((node.file_path.clone(), 1));
+                                }
+                                if ui.button("Git History").clicked() {
+                                    open_git = Some(node.rel_path.clone());
+                                }
+                                if ui.button("Blast Radius").clicked() {
+                                    focus_node = Some(node.id);
+                                }
+                                if let Some(ide) = self.settings.default_ide() {
+                                    if ui.button(format!("Open in {}", ide.name)).clicked() {
+                                        open_ide =
+                                            Some((ide.id.clone(), node.file_path.clone(), 1));
+                                    }
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.separator();
+
+                            let inc = graph.incoming_edges(node.id);
+                            let out = graph.outgoing_edges(node.id);
+                            ui.label(
+                                RichText::new(format!(
+                                    "LOC: {}  •  Complexity: {}  •  Unsafe: {}",
+                                    node.loc, node.complexity, node.unsafe_count
+                                ))
+                                .small()
+                                .color(self.palette.text_secondary),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Incoming Links: {}  •  Outgoing Links: {}",
+                                    inc.len(),
+                                    out.len()
+                                ))
+                                .small()
+                                .color(self.palette.crate_color),
+                            );
+
+                            if let Some(blast) = &self.overlays.blast_radius {
+                                if self.overlays.blast_radius_active {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Blast Radius: {} callers, {} callees ({} total files)",
+                                            blast.callers.len(),
+                                            blast.callees.len(),
+                                            blast.affected_count()
+                                        ))
+                                        .small()
+                                        .color(self.palette.accent),
+                                    );
+                                }
+                            }
+
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.label(RichText::new(format!("Symbols ({})", node.symbols.len())).strong());
+                            for sym in &node.symbols {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(sym.kind.badge())
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(self.palette.accent),
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&sym.name).monospace().size(12.0),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .on_hover_text("Click to open in Built-in Editor")
+                                        .clicked()
+                                    {
+                                        open_editor = Some((node.file_path.clone(), sym.line));
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!(":{}", sym.line))
+                                                .small()
+                                                .monospace()
+                                                .color(self.palette.text_muted),
+                                        );
+                                    });
+                                });
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Click any node on the graph to inspect its connections, symbols, and IDE actions.")
+                                .color(self.palette.text_muted),
+                        );
+                    }
+                });
+            });
+
+        if let Some((p, ln)) = open_editor {
+            self.open_file_in_editor(&p, ln);
+        }
+        if let Some((id, p, ln)) = open_ide {
+            self.launch_ide_by_id(&id, &p, ln);
+        }
+        if let Some(rel) = open_git {
+            self.open_git_history_for(rel);
+        }
+        if let Some(nid) = focus_node {
+            let blast = compute_blast_radius(&graph, nid, self.settings.blast_radius_hops);
+            self.overlays.blast_radius = Some(blast);
+            self.overlays.blast_radius_active = true;
+        }
+    }
+
+    fn show_symbols_tab(&mut self, ui: &mut Ui) {
+        let Some(graph) = self.graph.clone() else {
+            return;
+        };
+        let mut open_editor: Option<(PathBuf, usize)> = None;
+        let mut open_ide: Option<(String, PathBuf, usize)> = None;
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Project Symbol Index").strong().size(15.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.symbols_filter)
+                    .hint_text("Filter functions, structs, traits, variables...")
+                    .desired_width(320.0),
+            );
+        });
+        ui.separator();
+
+        let q = self.symbols_filter.to_lowercase();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for node in &graph.nodes {
+                for sym in &node.symbols {
+                    if !self.settings.show_private_symbols && !sym.is_pub {
+                        continue;
+                    }
+                    if !q.is_empty()
+                        && !sym.name.to_lowercase().contains(&q)
+                        && !node.rel_path.to_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("[{}]", sym.kind.badge()))
+                                .monospace()
+                                .color(self.palette.accent),
+                        );
+                        ui.label(RichText::new(&sym.name).strong().monospace());
+                        ui.label(
+                            RichText::new(format!("{} : {}", node.rel_path, sym.line))
+                                .monospace()
+                                .small()
+                                .color(self.palette.text_muted),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(ide) = self.settings.default_ide() {
+                                if ui.small_button(format!("Open in {}", ide.name)).clicked() {
+                                    open_ide = Some((ide.id.clone(), node.file_path.clone(), sym.line));
+                                }
+                            }
+                            if ui.small_button("View Code").clicked() {
+                                open_editor = Some((node.file_path.clone(), sym.line));
+                            }
+                        });
+                    });
+                }
+            }
+        });
+
+        if let Some((p, ln)) = open_editor {
+            self.open_file_in_editor(&p, ln);
+        }
+        if let Some((id, p, ln)) = open_ide {
+            self.launch_ide_by_id(&id, &p, ln);
+        }
+    }
+}
+
+impl eframe::App for RustGraphApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background_workers(ctx);
+
+        // Handle drag-and-drop folder / Cargo.toml
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(first) = dropped.first() {
+            if let Some(path) = &first.path {
+                self.open_project(path.clone());
+            }
+        }
+
+        // Global shortcuts
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) && self.graph.is_some() {
+            self.palette_state.open = !self.palette_state.open;
+            self.palette_state.query.clear();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+            self.settings_modal.open = true;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Equals)) {
+            self.settings.ui_scale = (self.settings.ui_scale + 0.1).clamp(0.75, 2.0);
+            self.palette = apply_theme(ctx, &self.settings);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Minus)) {
+            self.settings.ui_scale = (self.settings.ui_scale - 0.1).clamp(0.75, 2.0);
+            self.palette = apply_theme(ctx, &self.settings);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num0)) {
+            self.settings.ui_scale = 1.0;
+            self.palette = apply_theme(ctx, &self.settings);
+        }
+
+        self.show_top_bar(ctx);
+
+        // Optional bottom Cargo Diagnostics drawer
+        if self.show_diag_drawer && !self.show_hub {
+            let mut jump_req = None;
+            egui::TopBottomPanel::bottom("cargo_diag_drawer")
+                .resizable(true)
+                .default_height(175.0)
+                .show(ctx, |ui| {
+                    if let Some(DiagDrawerAction::JumpToFile { rel_path, line }) =
+                        show_diagnostics_drawer(
+                            ui,
+                            &self.cargo_result.diagnostics,
+                            &self.cargo_result.raw_output,
+                            self.cargo_running,
+                            &mut self.show_diag_raw,
+                            &self.palette,
+                        )
+                    {
+                        jump_req = Some((rel_path, line));
+                    }
+                });
+            if let Some((rel, line)) = jump_req {
+                if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
+                    let full = root.join(rel);
+                    self.open_file_in_editor(&full, line);
+                }
+            }
+        }
+
+        if !self.show_hub && self.graph.is_some() {
+            self.show_left_sidebar(ctx);
+            self.show_right_inspector(ctx);
+        }
+
+        // Central workspace
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(self.palette.canvas_bg))
+            .show(ctx, |ui| {
+                if self.loading_project {
+                    ui.centered_and_justified(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Parsing Rust workspace, AST symbols & Git metadata...")
+                                    .size(15.0),
+                            );
+                        });
+                    });
+                    return;
+                }
+
+                if self.show_hub || self.graph.is_none() {
+                    if let Some(hub_act) =
+                        show_welcome_hub(ui, &mut self.settings, &self.palette)
+                    {
+                        match hub_act {
+                            HubAction::OpenFolderDialog => {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.open_project(dir);
+                                }
+                            }
+                            HubAction::OpenProject(p) => self.open_project(p),
+                            HubAction::RemoveRecent(p) => {
+                                self.settings.recent_projects.retain(|r| r.path != p);
+                                let _ = self.settings.save();
+                            }
+                            HubAction::TogglePinRecent(p) => {
+                                if let Some(r) = self
+                                    .settings
+                                    .recent_projects
+                                    .iter_mut()
+                                    .find(|r| r.path == p)
+                                {
+                                    r.pinned = !r.pinned;
+                                }
+                                let _ = self.settings.save();
+                            }
+                            HubAction::OpenSettings => {
+                                self.settings_modal.open = true;
+                            }
+                            HubAction::SettingsChanged => {
+                                self.palette = apply_theme(ctx, &self.settings);
+                                let _ = self.settings.save();
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                match self.active_tab {
+                    MainTab::Graph => {
+                        let canvas_rect = ui.available_rect_before_wrap();
+                        self.last_canvas_rect = canvas_rect;
+                        if self.needs_initial_fit {
+                            if let Some(g) = &self.graph {
+                                self.camera.fit_graph(
+                                    canvas_rect,
+                                    g,
+                                    self.settings.node_density.card_width(),
+                                );
+                            }
+                            self.needs_initial_fit = false;
+                        }
+
+                        let mut canvas_act = None;
+                        if let Some(g) = &mut self.graph {
+                            canvas_act = show_graph_canvas(
+                                ui,
+                                g,
+                                &mut self.camera,
+                                &mut self.selected_node,
+                                &mut self.dragging_node,
+                                &mut self.context_menu,
+                                &mut self.overlays,
+                                &self.audit,
+                                &self.git_heatmap,
+                                &self.cargo_result.diagnostics,
+                                &self.settings,
+                                &self.palette,
+                            );
+                        }
+
+                        if let Some(act) = canvas_act {
+                            match act {
+                                CanvasAction::SelectNode(nid) => {
+                                    self.selected_node = Some(nid);
+                                }
+                                CanvasAction::OpenInIde { ide_id, path, line } => {
+                                    self.launch_ide_by_id(&ide_id, &path, line);
+                                }
+                                CanvasAction::OpenInEditor { path, line } => {
+                                    self.open_file_in_editor(&path, line);
+                                }
+                                CanvasAction::FocusBlastRadius(nid) => {
+                                    if let Some(g) = &self.graph {
+                                        let blast = compute_blast_radius(
+                                            g,
+                                            nid,
+                                            self.settings.blast_radius_hops,
+                                        );
+                                        self.overlays.blast_radius = Some(blast);
+                                        self.overlays.blast_radius_active = true;
+                                    }
+                                }
+                                CanvasAction::ViewGitHistory(rel) => {
+                                    self.open_git_history_for(rel);
+                                }
+                                CanvasAction::CopyPath(rel) => {
+                                    ctx.copy_text(rel.clone());
+                                    self.show_toast(format!("Copied path: {rel}"));
+                                }
+                                CanvasAction::RevealInExplorer(p) => {
+                                    if let Err(e) = reveal_in_explorer(&p) {
+                                        self.show_toast(format!("{e}"));
+                                    }
+                                }
+                                CanvasAction::ChooseAnotherIde => {
+                                    self.settings_modal.open = true;
+                                    self.settings_modal.tab =
+                                        crate::ui::modals::SettingsTab::ExternalIdes;
+                                }
+                                CanvasAction::OpenExportModal => {
+                                    self.export_options.use_dark_theme = self.palette.is_dark;
+                                    self.export_modal_open = true;
+                                }
+                            }
+                        }
+                    }
+                    MainTab::Code => {
+                        let graph_ref = self.graph.as_ref();
+                        let act = show_code_editor(
+                            ui,
+                            &mut self.editor_tabs,
+                            &mut self.active_editor_idx,
+                            &mut self.show_split_outline,
+                            graph_ref,
+                            &self.cargo_result.diagnostics,
+                            &mut self.settings,
+                            &self.palette,
+                        );
+                        if let Some(a) = act {
+                            match a {
+                                EditorAction::Saved(p) => {
+                                    self.show_toast(format!("Saved {}", p.display()));
+                                    if self.settings.auto_reload_on_save {
+                                        if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
+                                            self.open_project(root);
+                                        }
+                                    }
+                                }
+                                EditorAction::OpenInIde { ide_id, path, line } => {
+                                    self.launch_ide_by_id(&ide_id, &path, line);
+                                }
+                                EditorAction::ViewGitHistory(rel) => {
+                                    self.open_git_history_for(rel);
+                                }
+                                EditorAction::FormatRequested(path) => {
+                                    match format_file_with_rustfmt(&path) {
+                                        Ok(formatted) => {
+                                            if let Some(tab) = self.editor_tabs.get_mut(self.active_editor_idx) {
+                                                tab.content = formatted.clone();
+                                                tab.saved_content = formatted;
+                                            }
+                                            self.show_toast("Formatted with rustfmt");
+                                        }
+                                        Err(e) => self.show_toast(e),
+                                    }
+                                }
+                                EditorAction::ShowToast(msg) => self.show_toast(msg),
+                            }
+                        }
+                    }
+                    MainTab::GitHistory => {
+                        let act = show_git_history_view(
+                            ui,
+                            &mut self.git_history,
+                            &mut self.settings,
+                            &self.palette,
+                        );
+                        if let Some(a) = act {
+                            match a {
+                                GitHistoryAction::SelectCommit => {
+                                    self.load_git_diff_for_selected();
+                                }
+                                GitHistoryAction::RestoreSelectedCommit => {
+                                    if let (Some(root), Some(rel)) = (
+                                        self.graph.as_ref().map(|g| g.root.clone()),
+                                        self.git_history.file_rel.clone(),
+                                    ) {
+                                        let dest = root.join(&rel);
+                                        match fs::write(&dest, &self.git_history.new_content) {
+                                            Ok(()) => {
+                                                self.show_toast(format!("Restored {rel} from commit"));
+                                            }
+                                            Err(e) => {
+                                                self.show_toast(format!("Restore failed: {e}"));
+                                            }
+                                        }
+                                    }
+                                }
+                                GitHistoryAction::CopyCommitHash(oid) => {
+                                    ctx.copy_text(oid.clone());
+                                    self.show_toast(format!("Copied commit hash {}", &oid[..7.min(oid.len())]));
+                                }
+                                GitHistoryAction::OpenCurrentInIde => {
+                                    if let (Some(root), Some(rel), Some(ide)) = (
+                                        self.graph.as_ref().map(|g| g.root.clone()),
+                                        self.git_history.file_rel.clone(),
+                                        self.settings.default_ide().cloned(),
+                                    ) {
+                                        self.launch_ide_by_id(&ide.id, &root.join(rel), 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MainTab::Crates => {
+                        if let Some(g) = &self.graph {
+                            show_crates_view(ui, g, &mut self.crates_state, &self.palette);
+                        }
+                    }
+                    MainTab::Symbols => {
+                        self.show_symbols_tab(ui);
+                    }
+                }
+            });
+
+        // Command Palette Modal
+        if let Some(g) = self.graph.clone() {
+            if let Some(act) =
+                show_command_palette(ctx, &mut self.palette_state, &g, &self.palette)
+            {
+                match act {
+                    PaletteAction::JumpToNode(nid) => {
+                        self.active_tab = MainTab::Graph;
+                        self.selected_node = Some(nid);
+                        if let Some(n) = g.node_by_id(nid) {
+                            let card_w = self.settings.node_density.card_width();
+                            let center = n.pos + egui::vec2(card_w * 0.5, 65.0);
+                            self.camera.fly_to(self.last_canvas_rect, center, 1.0);
+                        }
+                    }
+                    PaletteAction::OpenInEditor { path, line } => {
+                        self.open_file_in_editor(&path, line);
+                    }
+                    PaletteAction::OpenInDefaultIde { path, line } => {
+                        if let Some(ide) = self.settings.default_ide().cloned() {
+                            self.launch_ide_by_id(&ide.id, &path, line);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Export Diagram Modal
+        if let Some(ExportModalAction::ExportNow) = show_export_modal(
+            ctx,
+            &mut self.export_modal_open,
+            &mut self.export_options,
+            &self.palette,
+        ) {
+            if let Some(g) = &self.graph {
+                let ext = self.export_options.format.extension();
+                let default_name = format!("{}-architecture.{ext}", g.name);
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(&default_name)
+                    .save_file()
+                {
+                    let focus_ids: Option<HashSet<usize>> = if self.overlays.blast_radius_active {
+                        self.overlays.blast_radius.as_ref().map(|b| {
+                            let mut set = HashSet::new();
+                            set.insert(b.center);
+                            set.extend(&b.callers);
+                            set.extend(&b.callees);
+                            set
+                        })
+                    } else {
+                        None
+                    };
+                    match export_diagram_to_file(g, &self.export_options, focus_ids.as_ref(), &dest)
+                    {
+                        Ok(()) => {
+                            self.export_modal_open = false;
+                            self.show_toast(format!("Exported diagram to {}", dest.display()));
+                        }
+                        Err(e) => self.show_toast(format!("Export failed: {e}")),
+                    }
+                }
+            }
+        }
+
+        // Full Settings Modal
+        if let Some(act) = show_settings_modal(
+            ctx,
+            &mut self.settings_modal,
+            &mut self.settings,
+            &self.palette,
+        ) {
+            match act {
+                SettingsModalAction::Changed => {
+                    self.settings.clamp_values();
+                    self.palette = apply_theme(ctx, &self.settings);
+                    let _ = self.settings.save();
+                }
+                SettingsModalAction::FontsChanged => {
+                    self.settings.clamp_values();
+                    apply_fonts(ctx, &self.settings);
+                    self.palette = apply_theme(ctx, &self.settings);
+                    let _ = self.settings.save();
+                }
+                SettingsModalAction::RedetectIdes => {
+                    merge_detected_ides(&mut self.settings.external_ides);
+                    let _ = self.settings.save();
+                    self.show_toast(format!(
+                        "Detected {} external IDE(s)",
+                        self.settings.external_ides.len()
+                    ));
+                }
+            }
+        }
+
+        // Toast Notification overlay
+        if let Some((msg, at)) = &self.toast {
+            if at.elapsed() < Duration::from_secs(4) {
+                egui::Area::new(egui::Id::new("toast_overlay"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(self.palette.elevated_bg)
+                            .stroke(Stroke::new(1.2_f32, self.palette.accent))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(16, 8))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(msg).color(self.palette.text_primary));
+                            });
+                    });
+                ctx.request_repaint_after(Duration::from_millis(250));
+            } else {
+                self.toast = None;
+            }
+        }
+    }
+}

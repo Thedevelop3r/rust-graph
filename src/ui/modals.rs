@@ -1,0 +1,616 @@
+use std::path::PathBuf;
+
+use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, RichText, Stroke, Ui, Window};
+
+use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
+use crate::config::{
+    AppSettings, CanvasGridStyle, DiffViewMode, EdgeStyle, ExternalIdeEntry, LayoutAlgorithm,
+    NodeDensity, ThemeMode,
+};
+use crate::export::{ExportFormat, ExportOptions};
+use crate::graph::{ProjectGraph, SearchCategory, fuzzy_search};
+use crate::theme::ThemePalette;
+
+#[derive(Debug, Clone)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub category: SearchCategory,
+    pub selected_idx: usize,
+}
+
+impl Default for CommandPaletteState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            category: SearchCategory::All,
+            selected_idx: 0,
+        }
+    }
+}
+
+pub enum PaletteAction {
+    JumpToNode(usize),
+    OpenInEditor { path: PathBuf, line: usize },
+    OpenInDefaultIde { path: PathBuf, line: usize },
+}
+
+pub fn show_command_palette(
+    ctx: &egui::Context,
+    state: &mut CommandPaletteState,
+    graph: &ProjectGraph,
+    palette: &ThemePalette,
+) -> Option<PaletteAction> {
+    if !state.open {
+        return None;
+    }
+
+    let mut action = None;
+    let results = fuzzy_search(graph, &state.query, state.category, 14);
+    if !results.is_empty() {
+        state.selected_idx = state.selected_idx.min(results.len() - 1);
+    } else {
+        state.selected_idx = 0;
+    }
+
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        state.open = false;
+        return None;
+    }
+    if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !results.is_empty() {
+        state.selected_idx = (state.selected_idx + 1) % results.len();
+    }
+    if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !results.is_empty() {
+        state.selected_idx = (state.selected_idx + results.len() - 1) % results.len();
+    }
+    let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let ctrl_o = ctx.input(|i| i.modifiers.command && i.key_pressed(Key::O));
+
+    if (enter || ctrl_o) && !results.is_empty() {
+        let sel = &results[state.selected_idx];
+        if ctrl_o {
+            if let Some(p) = &sel.file_path {
+                action = Some(PaletteAction::OpenInDefaultIde {
+                    path: p.clone(),
+                    line: sel.line.unwrap_or(1),
+                });
+            }
+        } else if shift {
+            if let Some(p) = &sel.file_path {
+                action = Some(PaletteAction::OpenInEditor {
+                    path: p.clone(),
+                    line: sel.line.unwrap_or(1),
+                });
+            }
+        } else if let Some(nid) = sel.node_id {
+            action = Some(PaletteAction::JumpToNode(nid));
+        } else if let Some(p) = &sel.file_path {
+            action = Some(PaletteAction::OpenInEditor {
+                path: p.clone(),
+                line: sel.line.unwrap_or(1),
+            });
+        }
+        state.open = false;
+        return action;
+    }
+
+    Window::new("Quick Jump (Ctrl+K)")
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 90.0))
+        .min_width(640.0)
+        .max_width(640.0)
+        .show(ctx, |ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut state.query)
+                    .hint_text("Search files, functions, structs, crates, traits...")
+                    .desired_width(f32::INFINITY),
+            );
+            resp.request_focus();
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                for &cat in SearchCategory::all() {
+                    if ui
+                        .selectable_label(state.category == cat, cat.label())
+                        .clicked()
+                    {
+                        state.category = cat;
+                        state.selected_idx = 0;
+                    }
+                }
+            });
+            ui.separator();
+
+            if results.is_empty() {
+                ui.label(RichText::new("No matching symbols or files.").color(palette.text_muted));
+            } else {
+                for (i, item) in results.iter().enumerate() {
+                    let is_sel = i == state.selected_idx;
+                    let fill = if is_sel {
+                        palette.accent_soft
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let row_resp = Frame::new()
+                        .fill(fill)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("[{}]", item.badge))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(palette.accent),
+                                );
+                                ui.label(RichText::new(&item.label).strong().monospace());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(&item.detail)
+                                            .small()
+                                            .monospace()
+                                            .color(palette.text_muted),
+                                    );
+                                });
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if row_resp.clicked() {
+                        if let Some(nid) = item.node_id {
+                            action = Some(PaletteAction::JumpToNode(nid));
+                        } else if let Some(p) = &item.file_path {
+                            action = Some(PaletteAction::OpenInEditor {
+                                path: p.clone(),
+                                line: item.line.unwrap_or(1),
+                            });
+                        }
+                        state.open = false;
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new("↑↓ Navigate   •   Enter Focus on Graph   •   Shift+Enter Open Code   •   Ctrl+O Open in IDE   •   Esc Close")
+                    .small()
+                    .color(palette.text_muted),
+            );
+        });
+
+    action
+}
+
+pub enum ExportModalAction {
+    ExportNow,
+}
+
+pub fn show_export_modal(
+    ctx: &egui::Context,
+    open: &mut bool,
+    options: &mut ExportOptions,
+    palette: &ThemePalette,
+) -> Option<ExportModalAction> {
+    if !*open {
+        return None;
+    }
+    let mut action = None;
+
+    Window::new("Export Architecture Diagram")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .min_width(480.0)
+        .max_width(480.0)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("Save the active Rust architecture graph for documentation or PR reviews.")
+                    .color(palette.text_secondary),
+            );
+            ui.add_space(10.0);
+            ui.label(RichText::new("EXPORT FORMAT").size(11.0).strong().color(palette.text_muted));
+            ui.horizontal(|ui| {
+                for fmt in [ExportFormat::Svg, ExportFormat::Png, ExportFormat::Mermaid] {
+                    ui.selectable_value(&mut options.format, fmt, fmt.label());
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.checkbox(&mut options.use_dark_theme, "Use Dark Theme colors");
+            ui.checkbox(&mut options.focused_only, "Export Focused Subgraph Only (if active)");
+            ui.checkbox(&mut options.include_legend, "Include footer legend");
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let btn = egui::Button::new(
+                        RichText::new("Export Diagram...").strong().color(Color32::WHITE),
+                    )
+                    .fill(palette.accent);
+                    if ui.add(btn).clicked() {
+                        action = Some(ExportModalAction::ExportNow);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        *open = false;
+                    }
+                });
+            });
+        });
+
+    action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    FontsAndScales,
+    GraphAndEditor,
+    ExternalIdes,
+}
+
+#[derive(Debug, Default)]
+pub struct SettingsModalState {
+    pub open: bool,
+    pub tab: SettingsTab,
+    pub new_ide_name: String,
+    pub new_ide_exe: String,
+    pub new_ide_args: String,
+}
+
+pub enum SettingsModalAction {
+    Changed,
+    FontsChanged,
+    RedetectIdes,
+}
+
+pub fn show_settings_modal(
+    ctx: &egui::Context,
+    state: &mut SettingsModalState,
+    settings: &mut AppSettings,
+    palette: &ThemePalette,
+) -> Option<SettingsModalAction> {
+    if !state.open {
+        return None;
+    }
+
+    let mut action = None;
+    let mut is_open = state.open;
+
+    Window::new("rust-graph Settings")
+        .open(&mut is_open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(640.0)
+        .default_height(480.0)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.tab, SettingsTab::Appearance, "Appearance");
+                ui.selectable_value(&mut state.tab, SettingsTab::FontsAndScales, "Fonts & Scales");
+                ui.selectable_value(&mut state.tab, SettingsTab::GraphAndEditor, "Graph & Editor");
+                ui.selectable_value(&mut state.tab, SettingsTab::ExternalIdes, "External IDEs");
+            });
+            ui.separator();
+
+            egui::ScrollArea::vertical().show(ui, |ui| match state.tab {
+                SettingsTab::Appearance => {
+                    ui.label(RichText::new("Theme").strong());
+                    ui.horizontal(|ui| {
+                        if ui.selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme").changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                        if ui.selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme").changed() {
+                            action = Some(SettingsModalAction::Changed);
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    ui.label(RichText::new("Canvas Grid Style").strong());
+                    ui.horizontal(|ui| {
+                        for g in [CanvasGridStyle::Dots, CanvasGridStyle::Lines, CanvasGridStyle::Solid] {
+                            if ui.selectable_value(&mut settings.canvas_grid_style, g, g.label()).changed() {
+                                action = Some(SettingsModalAction::Changed);
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    ui.label(RichText::new("Edge Style").strong());
+                    ui.horizontal(|ui| {
+                        for e in [EdgeStyle::Bezier, EdgeStyle::Orthogonal, EdgeStyle::Straight] {
+                            if ui.selectable_value(&mut settings.edge_style, e, e.label()).changed() {
+                                action = Some(SettingsModalAction::Changed);
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    if ui.add(egui::Slider::new(&mut settings.card_corner_radius, 2.0..=16.0).text("Card Corner Radius")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.edge_thickness, 1.0..=4.0).text("Edge Thickness")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.enable_glow, "Enable selection & entry glow").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.reduced_motion, "Reduced motion (instant camera jumps)").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                }
+                SettingsTab::FontsAndScales => {
+                    if ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05).text("Global UI Scale")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.ui_font_size, 10.0..=20.0).step_by(0.5).text("UI Font Size (pt)")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.code_font_size, 10.0..=24.0).step_by(0.5).text("Code Editor Font Size (pt)")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.graph_title_font_size, 10.0..=20.0).step_by(0.5).text("Graph Node Title Size (pt)")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.graph_body_font_size, 9.0..=16.0).step_by(0.5).text("Graph Node Body Size (pt)")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.add(egui::Slider::new(&mut settings.zoom_sensitivity, 0.5..=2.5).step_by(0.1).text("Canvas Zoom Sensitivity")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Node Card Density").strong());
+                    ui.horizontal(|ui| {
+                        for d in [NodeDensity::Compact, NodeDensity::Comfortable, NodeDensity::Expanded] {
+                            if ui.selectable_value(&mut settings.node_density, d, d.label()).changed() {
+                                action = Some(SettingsModalAction::Changed);
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Custom Font Overrides (.ttf / .otf)").strong());
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose UI Font...").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                                settings.custom_ui_font_path = Some(p);
+                                action = Some(SettingsModalAction::FontsChanged);
+                            }
+                        }
+                        if ui.button("Choose Code Font...").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                                settings.custom_code_font_path = Some(p);
+                                action = Some(SettingsModalAction::FontsChanged);
+                            }
+                        }
+                        if ui.button("Reset Visual Defaults").clicked() {
+                            settings.reset_visual_defaults();
+                            settings.custom_ui_font_path = None;
+                            settings.custom_code_font_path = None;
+                            action = Some(SettingsModalAction::FontsChanged);
+                        }
+                    });
+                }
+                SettingsTab::GraphAndEditor => {
+                    ui.label(RichText::new("Default Layout Algorithm").strong());
+                    ui.horizontal(|ui| {
+                        for l in [LayoutAlgorithm::Hierarchical, LayoutAlgorithm::LayeredCrates, LayoutAlgorithm::ForceDirected] {
+                            if ui.selectable_value(&mut settings.default_layout, l, l.label()).changed() {
+                                action = Some(SettingsModalAction::Changed);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if ui.add(egui::Slider::new(&mut settings.blast_radius_hops, 1..=4).text("Blast Radius Hops")).changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.show_private_symbols, "Show private functions, structs & variables").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.auto_reload_on_save, "Auto-reload graph when files change on disk").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.enable_git_indexing, "Enable Git branch & heatmap indexing").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Built-in Code Editor").strong());
+                    if ui.checkbox(&mut settings.show_line_numbers, "Show line numbers").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.show_inline_blame, "Show inline Git blame").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if ui.checkbox(&mut settings.word_wrap, "Word wrap").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Default Diff Mode:");
+                        for m in [DiffViewMode::SideBySide, DiffViewMode::Unified, DiffViewMode::FullFile] {
+                            if ui.selectable_value(&mut settings.default_diff_mode, m, m.label()).changed() {
+                                action = Some(SettingsModalAction::Changed);
+                            }
+                        }
+                    });
+                }
+                SettingsTab::ExternalIdes => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Configured External IDEs").strong());
+                        if ui.button("Re-detect Installed IDEs").clicked() {
+                            action = Some(SettingsModalAction::RedetectIdes);
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    let mut remove_idx = None;
+                    let mut set_default_id = None;
+                    for (i, ide) in settings.external_ides.iter().enumerate() {
+                        Frame::new()
+                            .fill(palette.elevated_bg)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&ide.name).strong());
+                                    ui.label(
+                                        RichText::new(ide.executable.to_string_lossy())
+                                            .small()
+                                            .monospace()
+                                            .color(palette.text_muted),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("Remove").clicked() {
+                                            remove_idx = Some(i);
+                                        }
+                                        if ide.is_default {
+                                            ui.label(RichText::new("Default").color(palette.accent));
+                                        } else if ui.small_button("Set Default").clicked() {
+                                            set_default_id = Some(ide.id.clone());
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                    if let Some(i) = remove_idx {
+                        settings.external_ides.remove(i);
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                    if let Some(id) = set_default_id {
+                        settings.set_default_ide(&id);
+                        action = Some(SettingsModalAction::Changed);
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(RichText::new("Add Custom IDE / Editor").strong());
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut state.new_ide_name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Executable:");
+                        ui.text_edit_singleline(&mut state.new_ide_exe);
+                        if ui.button("Browse...").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                state.new_ide_exe = p.to_string_lossy().into_owned();
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Args template:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_ide_args)
+                                .hint_text("-g {file}:{line}"),
+                        );
+                    });
+                    if ui.button("+ Add IDE").clicked()
+                        && !state.new_ide_name.trim().is_empty()
+                        && !state.new_ide_exe.trim().is_empty()
+                    {
+                        let args: Vec<String> = if state.new_ide_args.trim().is_empty() {
+                            vec!["{file}".to_owned()]
+                        } else {
+                            state
+                                .new_ide_args
+                                .split_whitespace()
+                                .map(ToOwned::to_owned)
+                                .collect()
+                        };
+                        settings.external_ides.push(ExternalIdeEntry {
+                            id: format!("custom_{}", settings.external_ides.len() + 1),
+                            name: state.new_ide_name.trim().to_owned(),
+                            executable: PathBuf::from(state.new_ide_exe.trim()),
+                            args_template: args,
+                            is_default: settings.external_ides.is_empty(),
+                            detected: false,
+                        });
+                        state.new_ide_name.clear();
+                        state.new_ide_exe.clear();
+                        state.new_ide_args.clear();
+                        action = Some(SettingsModalAction::Changed);
+                    }
+                }
+            });
+        });
+
+    state.open = is_open;
+    action
+}
+
+pub enum DiagDrawerAction {
+    JumpToFile { rel_path: String, line: usize },
+}
+
+pub fn show_diagnostics_drawer(
+    ui: &mut Ui,
+    diagnostics: &[CargoDiagnostic],
+    raw_output: &str,
+    running: bool,
+    show_raw: &mut bool,
+    palette: &ThemePalette,
+) -> Option<DiagDrawerAction> {
+    let mut action = None;
+    let err_count = diagnostics.iter().filter(|d| d.level == DiagLevel::Error).count();
+    let warn_count = diagnostics.iter().filter(|d| d.level == DiagLevel::Warning).count();
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Cargo Diagnostics").strong());
+        if running {
+            ui.spinner();
+            ui.label(RichText::new("Running...").color(palette.accent));
+        } else {
+            ui.label(RichText::new(format!("{err_count} errors")).color(palette.error));
+            ui.label(RichText::new(format!("{warn_count} warnings")).color(palette.warning));
+        }
+        ui.separator();
+        ui.toggle_value(show_raw, "Raw Output");
+    });
+    ui.separator();
+
+    egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
+        if *show_raw {
+            ui.label(RichText::new(raw_output).monospace().size(11.5));
+        } else if diagnostics.is_empty() && !running {
+            ui.label(RichText::new("No compiler errors or warnings.").color(palette.success));
+        } else {
+            for d in diagnostics {
+                let col = if d.level == DiagLevel::Error {
+                    palette.error
+                } else {
+                    palette.warning
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if d.level == DiagLevel::Error { "ERR" } else { "WARN" })
+                            .monospace()
+                            .strong()
+                            .color(col),
+                    );
+                    if let Some(rel) = &d.file_rel {
+                        let ln = d.line.unwrap_or(1);
+                        if ui
+                            .link(RichText::new(format!("{rel}:{ln}")).monospace())
+                            .clicked()
+                        {
+                            action = Some(DiagDrawerAction::JumpToFile {
+                                rel_path: rel.clone(),
+                                line: ln,
+                            });
+                        }
+                    }
+                    ui.label(RichText::new(&d.message).color(palette.text_primary));
+                });
+            }
+        }
+    });
+
+    action
+}
