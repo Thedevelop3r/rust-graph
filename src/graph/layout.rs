@@ -124,6 +124,13 @@ fn layout_force_directed(graph: &mut ProjectGraph, card_width: f32) {
         return;
     }
 
+    // For very large repositories (> 260 files), O(N^2) force relaxation would stall loading.
+    // Use fast O(N) crate-clustered 2D layout so 1,000+ file workspaces load in milliseconds.
+    if n > 260 {
+        layout_layered_crates(graph, card_width);
+        return;
+    }
+
     // Seed on a clean 2D Golden-Angle spiral so large graphs never collapse into a 1D stripe
     let golden_angle = 2.399_963_2_f32;
     let spacing = (card_width + 90.0) * 0.72;

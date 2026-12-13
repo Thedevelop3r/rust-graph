@@ -336,6 +336,10 @@ impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
     }
 }
 
+/// Files larger than this (typically generated tables/protobufs) use the fast linear scanner
+/// to prevent deep AST recursion stack overflows and multi-second parse stalls.
+const MAX_SYN_FILE_BYTES: usize = 350 * 1024;
+
 pub fn parse_rust_source(
     path: &Path,
     rel_path: String,
@@ -345,6 +349,18 @@ pub fn parse_rust_source(
     source: &str,
 ) -> ParsedFile {
     let loc = source.lines().count();
+
+    if source.len() > MAX_SYN_FILE_BYTES {
+        return fallback_scan(
+            path,
+            rel_path,
+            crate_name,
+            module_path,
+            is_entry,
+            source,
+            None,
+        );
+    }
 
     match syn::parse_file(source) {
         Ok(ast) => {
@@ -392,7 +408,7 @@ pub fn parse_rust_source(
             module_path,
             is_entry,
             source,
-            format!("Syntax error: {err}"),
+            Some(format!("Syntax error: {err}")),
         ),
     }
 }
@@ -404,7 +420,7 @@ fn fallback_scan(
     module_path: String,
     is_entry: bool,
     source: &str,
-    parse_error: String,
+    parse_error: Option<String>,
 ) -> ParsedFile {
     let mut mod_decls = Vec::new();
     let mut use_paths = Vec::new();
@@ -495,7 +511,7 @@ fn fallback_scan(
         use_paths,
         symbols,
         trait_impls: Vec::new(),
-        parse_error: Some(parse_error),
+        parse_error,
     }
 }
 

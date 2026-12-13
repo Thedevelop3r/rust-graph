@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use anyhow::{Context, Result};
 use cargo_metadata::{DependencyKind, MetadataCommand};
@@ -8,6 +11,12 @@ use walkdir::WalkDir;
 
 use super::rust_ast::parse_rust_source;
 use super::{CrateDep, CrateInfo, DepKind, ParsedFile, ParsedWorkspace};
+
+#[derive(Debug, Default)]
+pub struct ParseProgress {
+    pub parsed_files: AtomicUsize,
+    pub total_files: AtomicUsize,
+}
 
 pub fn normalize_project_root(input: &Path) -> PathBuf {
     if input.is_file() {
@@ -17,7 +26,15 @@ pub fn normalize_project_root(input: &Path) -> PathBuf {
     }
 }
 
+#[allow(dead_code)]
 pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
+    parse_workspace_with_progress(input_path, None)
+}
+
+pub fn parse_workspace_with_progress(
+    input_path: &Path,
+    progress: Option<Arc<ParseProgress>>,
+) -> Result<ParsedWorkspace> {
     let root = normalize_project_root(input_path);
     let manifest = root.join("Cargo.toml");
 
@@ -52,7 +69,8 @@ pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
         .map(|c| (c.name.clone(), c.root_dir.clone()))
         .collect();
 
-    let mut files = Vec::new();
+    // Step 1: Collect candidate .rs files quickly
+    let mut candidate_paths = Vec::new();
     let mut visited_paths = HashSet::new();
 
     for entry in WalkDir::new(&root)
@@ -61,7 +79,15 @@ pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
             let name = e.file_name().to_string_lossy();
             !matches!(
                 name.as_ref(),
-                "target" | ".git" | "node_modules" | ".idea" | ".vscode"
+                "target"
+                    | ".git"
+                    | "node_modules"
+                    | ".idea"
+                    | ".vscode"
+                    | "vendor"
+                    | "third_party"
+                    | ".cargo"
+                    | "dist"
             )
         })
         .flatten()
@@ -71,52 +97,102 @@ pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
             continue;
         }
         let canonical = path.to_path_buf();
-        if !visited_paths.insert(canonical.clone()) {
-            continue;
+        if visited_paths.insert(canonical.clone()) {
+            candidate_paths.push(canonical);
         }
-
-        let Ok(source) = fs::read_to_string(path) else {
-            continue;
-        };
-
-        let rel_path = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        // Determine owning workspace crate (longest matching root_dir prefix)
-        let (crate_name, crate_root) = member_roots
-            .iter()
-            .filter(|(_, dir)| path.starts_with(dir))
-            .max_by_key(|(_, dir)| dir.as_os_str().len())
-            .map(|(n, d)| (n.clone(), d.clone()))
-            .unwrap_or_else(|| (workspace_name.clone(), root.clone()));
-
-        let crate_rel = path
-            .strip_prefix(&crate_root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        let is_entry = matches!(
-            crate_rel.as_str(),
-            "src/main.rs" | "src/lib.rs" | "build.rs"
-        ) || crate_rel.starts_with("src/bin/");
-
-        let module_path = compute_module_path(&crate_rel);
-
-        files.push(parse_rust_source(
-            path,
-            rel_path,
-            crate_name,
-            module_path,
-            is_entry,
-            &source,
-        ));
     }
 
-    files.sort_by(|a, b| b.is_entry.cmp(&a.is_entry).then_with(|| a.rel_path.cmp(&b.rel_path)));
+    if let Some(ref prog) = progress {
+        prog.total_files
+            .store(candidate_paths.len(), Ordering::Relaxed);
+        prog.parsed_files.store(0, Ordering::Relaxed);
+    }
+
+    // Step 2: Parse .rs files in parallel across CPU cores with 16MB stack per worker
+    // so deeply nested ASTs never trigger STATUS_STACK_OVERFLOW (0xc00000fd) on Windows.
+    let worker_count = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(candidate_paths.len().max(1));
+
+    let chunk_size = candidate_paths.len().div_ceil(worker_count).max(1);
+    let mut handles = Vec::new();
+
+    for chunk in candidate_paths.chunks(chunk_size) {
+        let chunk_vec = chunk.to_vec();
+        let root_c = root.clone();
+        let member_roots_c = member_roots.clone();
+        let ws_name_c = workspace_name.clone();
+        let prog_c = progress.clone();
+
+        let builder = thread::Builder::new()
+            .name("rust-ast-worker".to_owned())
+            .stack_size(16 * 1024 * 1024);
+
+        let handle = builder.spawn(move || {
+            let mut local_files = Vec::with_capacity(chunk_vec.len());
+            for path in chunk_vec {
+                if let Ok(source) = fs::read_to_string(&path) {
+                    let rel_path = path
+                        .strip_prefix(&root_c)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+
+                    let (crate_name, crate_root) = member_roots_c
+                        .iter()
+                        .filter(|(_, dir)| path.starts_with(dir))
+                        .max_by_key(|(_, dir)| dir.as_os_str().len())
+                        .map(|(n, d)| (n.clone(), d.clone()))
+                        .unwrap_or_else(|| (ws_name_c.clone(), root_c.clone()));
+
+                    let crate_rel = path
+                        .strip_prefix(&crate_root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+
+                    let is_entry = matches!(
+                        crate_rel.as_str(),
+                        "src/main.rs" | "src/lib.rs" | "build.rs"
+                    ) || crate_rel.starts_with("src/bin/");
+
+                    let module_path = compute_module_path(&crate_rel);
+
+                    local_files.push(parse_rust_source(
+                        &path,
+                        rel_path,
+                        crate_name,
+                        module_path,
+                        is_entry,
+                        &source,
+                    ));
+                }
+                if let Some(ref p) = prog_c {
+                    p.parsed_files.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            local_files
+        });
+
+        if let Ok(h) = handle {
+            handles.push(h);
+        }
+    }
+
+    let mut files = Vec::with_capacity(candidate_paths.len());
+    for h in handles {
+        if let Ok(mut batch) = h.join() {
+            files.append(&mut batch);
+        }
+    }
+
+    files.sort_by(|a, b| {
+        b.is_entry
+            .cmp(&a.is_entry)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
 
     Ok(ParsedWorkspace {
         root,

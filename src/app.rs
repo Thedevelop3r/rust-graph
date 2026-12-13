@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +20,9 @@ use crate::git::{
 use crate::graph::analysis::{compute_audit, compute_blast_radius};
 use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
 use crate::ide::{merge_detected_ides, open_in_ide, reveal_in_explorer};
-use crate::parser::workspace::{normalize_project_root, parse_workspace};
+use crate::parser::workspace::{
+    ParseProgress, normalize_project_root, parse_workspace_with_progress,
+};
 use crate::theme::{ThemePalette, apply_fonts, apply_theme};
 use crate::ui::components::{
     SPACE_SM, badge_pill, nav_tab_button, section_kicker, surface_card,
@@ -88,6 +92,8 @@ pub struct RustGraphApp {
     heatmap_base_ref: Option<String>,
     git_heatmap: HashMap<String, FileDiffStats>,
     loading_project: bool,
+    loading_project_name: String,
+    parse_progress: Option<Arc<ParseProgress>>,
 
     // Canvas state
     camera: CanvasCamera,
@@ -160,6 +166,8 @@ impl RustGraphApp {
             heatmap_base_ref: None,
             git_heatmap: HashMap::new(),
             loading_project: false,
+            loading_project_name: String::new(),
+            parse_progress: None,
             camera: CanvasCamera::default(),
             selected_node: None,
             dragging_node: None,
@@ -205,6 +213,13 @@ impl RustGraphApp {
             return;
         }
         self.loading_project = true;
+        self.loading_project_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_owned();
+        let progress = Arc::new(ParseProgress::default());
+        self.parse_progress = Some(progress.clone());
         self.show_hub = false;
         self.selected_node = None;
         self.context_menu = None;
@@ -223,44 +238,49 @@ impl RustGraphApp {
         let layout = self.settings.default_layout;
         let enable_git = self.settings.enable_git_indexing;
 
-        thread::spawn(move || {
-            let res = parse_workspace(&root)
-                .map(|ws| {
-                    let graph = build_project_graph(ws, layout);
-                    let audit = compute_audit(&graph);
-                    let is_git = enable_git && is_git_repo(&graph.root);
-                    let git_branch = if is_git {
-                        current_branch(&graph.root)
-                    } else {
-                        None
-                    };
-                    let git_branches = if is_git {
-                        list_branches(&graph.root)
-                    } else {
-                        Vec::new()
-                    };
-                    let git_heatmap = if is_git {
-                        load_git_heatmap(&graph.root)
-                    } else {
-                        HashMap::new()
-                    };
-                    ParseJobResult {
-                        graph,
-                        audit,
-                        git_branch,
-                        git_branches,
-                        is_git,
-                        git_heatmap,
-                    }
-                })
-                .map_err(|e| format!("Failed to parse project: {e}"));
-            let _ = tx.send(res);
-        });
+        // Use 16MB stack so deep ASTs / large workspaces never overflow Windows thread stack
+        let _ = thread::Builder::new()
+            .name("workspace-loader".to_owned())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let res = parse_workspace_with_progress(&root, Some(progress))
+                    .map(|ws| {
+                        let graph = build_project_graph(ws, layout);
+                        let audit = compute_audit(&graph);
+                        let is_git = enable_git && is_git_repo(&graph.root);
+                        let git_branch = if is_git {
+                            current_branch(&graph.root)
+                        } else {
+                            None
+                        };
+                        let git_branches = if is_git {
+                            list_branches(&graph.root)
+                        } else {
+                            Vec::new()
+                        };
+                        let git_heatmap = if is_git {
+                            load_git_heatmap(&graph.root)
+                        } else {
+                            HashMap::new()
+                        };
+                        ParseJobResult {
+                            graph,
+                            audit,
+                            git_branch,
+                            git_branches,
+                            is_git,
+                            git_heatmap,
+                        }
+                    })
+                    .map_err(|e| format!("Failed to parse project: {e}"));
+                let _ = tx.send(res);
+            });
     }
 
     fn poll_background_workers(&mut self, ctx: &egui::Context) {
         while let Ok(res) = self.parse_rx.try_recv() {
             self.loading_project = false;
+            self.parse_progress = None;
             match res {
                 Ok(mut job) => {
                     let ws_state = WorkspaceState::load(&job.graph.root);
@@ -1562,15 +1582,59 @@ impl eframe::App for RustGraphApp {
             .frame(Frame::new().fill(self.palette.canvas_bg))
             .show(ctx, |ui| {
                 if self.loading_project {
-                    ui.centered_and_justified(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new("Parsing Rust workspace, AST symbols & Git metadata...")
-                                    .size(15.0),
-                            );
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                    egui::Area::new(egui::Id::new("loading_workspace_card"))
+                        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                        .order(egui::Order::Foreground)
+                        .show(ctx, |ui| {
+                            Frame::new()
+                                .fill(self.palette.panel_bg)
+                                .stroke(Stroke::new(1.2_f32, self.palette.border_strong))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(24.0)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(380.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.add(egui::Spinner::new().size(28.0).color(self.palette.accent));
+                                        ui.add_space(12.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Loading {}...",
+                                                self.loading_project_name
+                                            ))
+                                            .size(16.0)
+                                            .strong()
+                                            .color(self.palette.text_primary),
+                                        );
+                                        ui.add_space(6.0);
+                                        let (parsed, total) = self
+                                            .parse_progress
+                                            .as_ref()
+                                            .map(|p| {
+                                                (
+                                                    p.parsed_files.load(Ordering::Relaxed),
+                                                    p.total_files.load(Ordering::Relaxed),
+                                                )
+                                            })
+                                            .unwrap_or((0, 0));
+                                        if total > 0 {
+                                            let frac = (parsed as f32 / total as f32).clamp(0.0, 1.0);
+                                            ui.add(
+                                                egui::ProgressBar::new(frac)
+                                                    .desired_width(320.0)
+                                                    .text(format!("Parsed {parsed} / {total} Rust files"))
+                                                    .fill(self.palette.accent),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("Scanning Cargo workspace & crates...")
+                                                    .small()
+                                                    .color(self.palette.text_secondary),
+                                            );
+                                        }
+                                    });
+                                });
                         });
-                    });
                     return;
                 }
 
