@@ -369,8 +369,9 @@ pub fn show_graph_canvas(
         );
     }
 
-    // Draw nodes (with viewport frustum culling)
+    // Draw nodes (with viewport frustum culling, soft shadows, header pills, ports & clipped text)
     let corner = CornerRadius::same((settings.card_corner_radius * camera.zoom).clamp(2.0, 14.0) as u8);
+    let mut hovering_any_node = false;
     for (nid, nrect) in &node_rects {
         if !rect.intersects(*nrect) {
             continue;
@@ -380,6 +381,10 @@ pub fn show_graph_canvas(
         };
 
         let is_selected = *selected_node == Some(*nid);
+        let is_hovered = hovered_node == Some(*nid);
+        if is_hovered {
+            hovering_any_node = true;
+        }
         let mut dimmed = false;
         let mut border_color = match node.kind {
             NodeKind::Entry => palette.entry_color,
@@ -401,14 +406,15 @@ pub fn show_graph_canvas(
         }
 
         if overlays.git_heatmap_active
-            && let Some(diff) = git_heatmap.get(&node.rel_path) {
-                border_color = match diff.status {
-                    GitFileStatus::Added => palette.success,
-                    GitFileStatus::Modified => palette.warning,
-                    GitFileStatus::Removed => palette.error,
-                    GitFileStatus::Unchanged => palette.border,
-                };
-            }
+            && let Some(diff) = git_heatmap.get(&node.rel_path)
+        {
+            border_color = match diff.status {
+                GitFileStatus::Added => palette.success,
+                GitFileStatus::Modified => palette.warning,
+                GitFileStatus::Removed => palette.error,
+                GitFileStatus::Unchanged => palette.border,
+            };
+        }
 
         if overlays.audit_unsafe && node.unsafe_count > 0 {
             border_color = palette.error;
@@ -418,7 +424,7 @@ pub fn show_graph_canvas(
             dimmed = true;
         }
 
-        if is_selected {
+        if is_selected || (is_hovered && !dimmed) {
             border_color = palette.accent;
         }
 
@@ -433,13 +439,29 @@ pub fn show_graph_canvas(
             palette.card_bg
         };
 
-        // Subtle selection glow
-        if (is_selected || node.kind == NodeKind::Entry) && settings.enable_glow && !dimmed {
+        // Soft elevation shadow
+        if !dimmed {
+            let shadow_alpha = if palette.is_dark { 72 } else { 22 };
+            let shadow_offset = Vec2::new(0.0, (4.0 * camera.zoom).clamp(2.0, 8.0));
+            painter.rect_filled(
+                nrect
+                    .translate(shadow_offset)
+                    .expand((1.5 * camera.zoom).clamp(0.5, 3.0)),
+                corner,
+                Color32::from_rgba_unmultiplied(0, 0, 0, shadow_alpha),
+            );
+        }
+
+        // Subtle selection / hover / entry glow
+        if (is_selected || is_hovered || node.kind == NodeKind::Entry)
+            && settings.enable_glow
+            && !dimmed
+        {
             let glow = Color32::from_rgba_unmultiplied(
                 border_color.r(),
                 border_color.g(),
                 border_color.b(),
-                42,
+                if is_selected { 56 } else { 34 },
             );
             painter.rect_stroke(
                 nrect.expand(3.0),
@@ -450,22 +472,65 @@ pub fn show_graph_canvas(
         }
 
         painter.rect_filled(*nrect, corner, card_bg);
-        painter.rect_stroke(
-            *nrect,
-            corner,
-            Stroke::new(if is_selected { 2.2 } else { 1.3_f32 }, border_color),
-            StrokeKind::Inside,
-        );
 
-        // Header bar
-        let header_h = (30.0 * camera.zoom).min(nrect.height());
+        // Tinted header bar
+        let header_h = (32.0 * camera.zoom).min(nrect.height());
         let header_rect = Rect::from_min_size(nrect.min, Vec2::new(nrect.width(), header_h));
         let header_bg = if dimmed {
             card_bg
+        } else if node.kind == NodeKind::Entry {
+            Color32::from_rgba_unmultiplied(
+                palette.entry_color.r(),
+                palette.entry_color.g(),
+                palette.entry_color.b(),
+                if palette.is_dark { 42 } else { 26 },
+            )
         } else {
             palette.card_header_bg
         };
-        painter.rect_filled(header_rect, corner, header_bg);
+        painter.rect_filled(
+            header_rect,
+            CornerRadius {
+                nw: corner.nw,
+                ne: corner.ne,
+                sw: 0,
+                se: 0,
+            },
+            header_bg,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(nrect.min.x, header_rect.max.y),
+                Pos2::new(nrect.max.x, header_rect.max.y),
+            ],
+            Stroke::new(1.0_f32, palette.border),
+        );
+
+        // Card border
+        let border_w = if is_selected {
+            2.2_f32
+        } else if is_hovered {
+            1.8_f32
+        } else {
+            1.3_f32
+        };
+        painter.rect_stroke(
+            *nrect,
+            corner,
+            Stroke::new(border_w, border_color),
+            StrokeKind::Inside,
+        );
+
+        // Input / Output connection ports
+        let port_r = (4.0 * camera.zoom).clamp(2.0, 6.0);
+        if !dimmed {
+            let in_port = Pos2::new(nrect.min.x, nrect.center().y);
+            let out_port = Pos2::new(nrect.max.x, nrect.center().y);
+            painter.circle_filled(in_port, port_r, palette.panel_bg);
+            painter.circle_stroke(in_port, port_r, Stroke::new(1.4_f32, border_color));
+            painter.circle_filled(out_port, port_r, palette.panel_bg);
+            painter.circle_stroke(out_port, port_r, Stroke::new(1.4_f32, border_color));
+        }
 
         let text_alpha = if dimmed { 110 } else { 255 };
         let title_col = Color32::from_rgba_unmultiplied(
@@ -485,6 +550,7 @@ pub fn show_graph_canvas(
             (settings.graph_title_font_size * camera.zoom).clamp(7.0, 22.0),
             FontFamily::Proportional,
         );
+        let badge_font = FontId::new((9.5 * camera.zoom).clamp(6.0, 14.0), FontFamily::Monospace);
         let body_font = FontId::new(
             (settings.graph_body_font_size * camera.zoom).clamp(6.5, 18.0),
             FontFamily::Monospace,
@@ -493,13 +559,38 @@ pub fn show_graph_canvas(
         // Clip interior text to the node card so labels never bleed outside borders
         let card_painter = painter.with_clip_rect(nrect.intersect(rect));
 
-        // Badge + Title
+        // Colored badge pill + filename
         let pad_x = 10.0 * camera.zoom;
         let badge_text = node.kind.badge();
+        let badge_w = (badge_text.len() as f32 * 6.4 + 10.0) * camera.zoom;
+        let badge_h = (17.0 * camera.zoom).clamp(10.0, 22.0);
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(nrect.min.x + pad_x, header_rect.center().y - badge_h * 0.5),
+            Vec2::new(badge_w, badge_h),
+        );
+        let badge_bg = match node.kind {
+            NodeKind::Entry => palette.entry_color,
+            NodeKind::Crate => palette.crate_color,
+            NodeKind::Module => palette.module_color,
+            NodeKind::File => palette.elevated_bg,
+        };
+        let badge_fg = if node.kind == NodeKind::File {
+            palette.text_secondary
+        } else {
+            Color32::WHITE
+        };
+        card_painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
         card_painter.text(
-            Pos2::new(nrect.min.x + pad_x, header_rect.center().y),
+            badge_rect.center(),
+            Align2::CENTER_CENTER,
+            badge_text,
+            badge_font,
+            badge_fg,
+        );
+        card_painter.text(
+            Pos2::new(badge_rect.max.x + 8.0 * camera.zoom, header_rect.center().y),
             Align2::LEFT_CENTER,
-            format!("[{badge_text}] {}", short_filename(&node.title)),
+            short_filename(&node.title),
             title_font,
             title_col,
         );
@@ -548,12 +639,14 @@ pub fn show_graph_canvas(
                     sym_col.b(),
                     text_alpha,
                 );
+                let dot_r = (3.0 * camera.zoom).clamp(1.5, 4.5);
+                card_painter.circle_filled(Pos2::new(nrect.min.x + pad_x + dot_r, sy), dot_r, sym_col);
                 card_painter.text(
-                    Pos2::new(nrect.min.x + pad_x, sy),
+                    Pos2::new(nrect.min.x + pad_x + dot_r * 2.0 + 6.0 * camera.zoom, sy),
                     Align2::LEFT_CENTER,
-                    format!("• {} {}", sym.kind.badge(), truncate(&sym.name, 26)),
+                    format!("{}  {}", sym.kind.badge(), truncate(&sym.name, 25)),
                     body_font.clone(),
-                    sym_col,
+                    title_col,
                 );
                 sy += 17.5 * camera.zoom;
             }
@@ -595,6 +688,13 @@ pub fn show_graph_canvas(
         } else if node.parse_error.is_some() {
             let _ = draw_pill(&painter, pill_x, pill_y, "syntax err", palette.error, camera.zoom);
         }
+    }
+
+    // Cursor feedback for grabbing/hovering nodes
+    if dragging_node.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if hovering_any_node {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
     // Floating top overlay pills

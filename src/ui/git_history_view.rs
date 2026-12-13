@@ -83,6 +83,7 @@ pub fn show_git_history_view(
             egui::ScrollArea::vertical()
                 .id_salt("git_commits_scroll")
                 .show(ui, |ui| {
+                    let total_commits = state.commits.len();
                     for (idx, c) in state.commits.iter().enumerate() {
                         let selected = idx == state.selected_idx;
                         let fill = if selected {
@@ -95,43 +96,87 @@ pub fn show_git_history_view(
                         } else {
                             Stroke::new(1.0_f32, palette.border)
                         };
-                        let resp = Frame::new()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(10.0)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&c.short_oid)
-                                            .monospace()
-                                            .strong()
-                                            .size(11.5)
-                                            .color(palette.accent),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(&c.relative_time)
-                                                .small()
-                                                .color(palette.text_muted),
-                                        );
+                        let mut clicked = false;
+                        ui.horizontal(|ui| {
+                            // Visual Git branch graph lane + commit dot
+                            let (lane_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(18.0, 62.0),
+                                egui::Sense::hover(),
+                            );
+                            let lp = ui.painter_at(lane_rect);
+                            let cx = lane_rect.center().x;
+                            let cy = lane_rect.center().y;
+                            if idx > 0 {
+                                lp.line_segment(
+                                    [egui::pos2(cx, lane_rect.min.y - 6.0), egui::pos2(cx, cy)],
+                                    Stroke::new(2.0_f32, palette.crate_color),
+                                );
+                            }
+                            if idx + 1 < total_commits {
+                                lp.line_segment(
+                                    [egui::pos2(cx, cy), egui::pos2(cx, lane_rect.max.y + 8.0)],
+                                    Stroke::new(2.0_f32, palette.crate_color),
+                                );
+                            }
+                            let dot_col = if selected {
+                                palette.accent
+                            } else {
+                                palette.crate_color
+                            };
+                            lp.circle_filled(egui::pos2(cx, cy), if selected { 5.5 } else { 4.2 }, dot_col);
+                            lp.circle_stroke(
+                                egui::pos2(cx, cy),
+                                if selected { 5.5 } else { 4.2 },
+                                Stroke::new(1.5_f32, palette.canvas_bg),
+                            );
+
+                            let resp = Frame::new()
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(10.0)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        Frame::new()
+                                            .fill(palette.elevated_bg)
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(&c.short_oid)
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(11.0)
+                                                        .color(palette.accent),
+                                                );
+                                            });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(&c.relative_time)
+                                                    .small()
+                                                    .color(palette.text_muted),
+                                            );
+                                        });
                                     });
-                                });
-                                ui.label(
-                                    RichText::new(&c.message)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                                ui.label(
-                                    RichText::new(&c.author)
-                                        .small()
-                                        .color(palette.text_secondary),
-                                );
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if resp.clicked() {
+                                    ui.label(
+                                        RichText::new(&c.message)
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(&c.author)
+                                            .small()
+                                            .color(palette.text_secondary),
+                                    );
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            if resp.clicked() {
+                                clicked = true;
+                            }
+                        });
+                        if clicked {
                             state.selected_idx = idx;
                             action = Some(GitHistoryAction::SelectCommit);
                         }

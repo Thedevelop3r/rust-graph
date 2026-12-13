@@ -301,21 +301,30 @@ pub fn show_code_editor(
                 .id_salt(("code_scroll", &tab.rel_path))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // Line number gutter
+                        // Tinted line number gutter with hairline separator
                         if settings.show_line_numbers {
                             let line_count = tab.content.lines().count().max(1);
                             let mut nums = String::new();
                             for n in 1..=line_count {
-                                nums.push_str(&format!("{n:>4}\n"));
+                                nums.push_str(&format!("{n:>4} \n"));
                             }
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(nums)
-                                        .font(FontId::new(settings.code_font_size, FontFamily::Monospace))
-                                        .color(palette.text_muted),
-                                )
-                                .selectable(false),
-                            );
+                            Frame::new()
+                                .fill(palette.panel_bg)
+                                .inner_margin(egui::Margin::symmetric(4, 0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(nums)
+                                                .font(FontId::new(
+                                                    settings.code_font_size,
+                                                    FontFamily::Monospace,
+                                                ))
+                                                .color(palette.text_muted),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                            ui.separator();
                         }
 
                         // Syntax-highlighted TextEdit

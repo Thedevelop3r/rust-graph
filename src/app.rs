@@ -454,30 +454,50 @@ impl RustGraphApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // Brand
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new("rust-graph")
-                                    .size(16.5)
-                                    .strong()
-                                    .color(self.palette.accent),
+                    // Brand geometric node-graph icon + title
+                    let (logo_rect, logo_resp) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 22.0), egui::Sense::click());
+                    let lp = ui.painter_at(logo_rect);
+                    let c0 = egui::pos2(logo_rect.min.x + 6.0, logo_rect.center().y);
+                    let c1 = egui::pos2(logo_rect.max.x - 5.0, logo_rect.min.y + 5.0);
+                    let c2 = egui::pos2(logo_rect.max.x - 5.0, logo_rect.max.y - 5.0);
+                    lp.line_segment([c0, c1], Stroke::new(1.8_f32, self.palette.accent));
+                    lp.line_segment([c0, c2], Stroke::new(1.8_f32, self.palette.trait_color));
+                    lp.circle_filled(c0, 4.5, self.palette.accent);
+                    lp.circle_filled(c1, 3.2, self.palette.crate_color);
+                    lp.circle_filled(c2, 3.2, self.palette.trait_color);
+
+                    let brand_clicked = logo_resp.clicked()
+                        || ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new("rust-graph")
+                                        .size(16.5)
+                                        .strong()
+                                        .color(self.palette.text_primary),
+                                )
+                                .sense(egui::Sense::click()),
                             )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text("Return to Project Hub")
-                        .clicked()
-                    {
+                            .on_hover_text("Return to Project Hub")
+                            .clicked();
+                    if brand_clicked {
                         self.show_hub = true;
                     }
 
                     if let Some(g) = &self.graph {
                         ui.separator();
                         let proj_label = match &self.git_branch {
-                            Some(b) => format!("{} ({b})", g.name),
+                            Some(b) => format!("{}  ({b})", g.name),
                             None => g.name.clone(),
                         };
-                        if ui.button(proj_label).on_hover_text("Switch Project").clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(proj_label).monospace().size(12.5))
+                                    .fill(self.palette.elevated_bg),
+                            )
+                            .on_hover_text("Switch Project")
+                            .clicked()
+                        {
                             self.show_hub = !self.show_hub;
                         }
 
@@ -491,7 +511,26 @@ impl RustGraphApp {
                                 MainTab::Symbols,
                             ] {
                                 let active = self.active_tab == tab;
-                                if ui.selectable_label(active, tab.label()).clicked() {
+                                let btn = egui::Button::new(
+                                    RichText::new(tab.label())
+                                        .strong()
+                                        .color(if active {
+                                            self.palette.accent
+                                        } else {
+                                            self.palette.text_secondary
+                                        }),
+                                )
+                                .fill(if active {
+                                    self.palette.accent_soft
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .stroke(if active {
+                                    Stroke::new(1.0_f32, self.palette.accent)
+                                } else {
+                                    Stroke::NONE
+                                });
+                                if ui.add(btn).clicked() {
                                     self.active_tab = tab;
                                 }
                             }
@@ -601,6 +640,16 @@ impl RustGraphApp {
                         .strong()
                         .color(self.palette.text_muted),
                 );
+                ui.label(
+                    RichText::new(format!(
+                        "{} crates • {} files",
+                        graph.workspace_crate_count().max(1),
+                        graph.nodes.len()
+                    ))
+                    .small()
+                    .color(self.palette.text_secondary),
+                );
+                ui.add_space(4.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.sidebar_filter)
                         .hint_text("Filter files...")
@@ -609,55 +658,83 @@ impl RustGraphApp {
                 ui.add_space(6.0);
 
                 let filter = self.sidebar_filter.to_lowercase();
+                let mut grouped: std::collections::BTreeMap<String, Vec<&crate::graph::model::GraphNode>> =
+                    std::collections::BTreeMap::new();
+                for node in &graph.nodes {
+                    if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let dir = node
+                        .rel_path
+                        .rsplit_once('/')
+                        .map(|(d, _)| d.to_owned())
+                        .unwrap_or_else(|| ".".to_owned());
+                    grouped.entry(dir).or_default().push(node);
+                }
+
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for node in &graph.nodes {
-                        if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
-                            continue;
-                        }
-                        let selected = self.selected_node == Some(node.id);
-                        let resp = ui.selectable_label(
-                            selected,
-                            RichText::new(if node.kind == crate::graph::NodeKind::Entry {
-                                format!("★ {}", node.rel_path)
-                            } else {
-                                node.rel_path.clone()
-                            })
-                            .monospace()
-                            .size(12.0)
-                            .color(if node.kind == crate::graph::NodeKind::Entry {
-                                self.palette.entry_color
-                            } else {
-                                self.palette.text_primary
-                            }),
-                        );
-                        if resp.clicked() {
-                            select_node_id = Some(node.id);
-                            if self.active_tab == MainTab::Code {
-                                open_editor_path = Some(node.file_path.clone());
-                            } else if self.active_tab == MainTab::GitHistory {
-                                open_git_rel = Some(node.rel_path.clone());
-                            }
-                        }
-                        if resp.double_clicked() {
-                            open_editor_path = Some(node.file_path.clone());
-                        }
-                        resp.context_menu(|ui| {
-                            ui.menu_button("Open With ▶", |ui| {
-                                for ide in &self.settings.external_ides {
-                                    if ui.button(&ide.name).clicked() {
-                                        open_ide_req = Some((ide.id.clone(), node.file_path.clone()));
-                                        ui.close_menu();
+                    for (dir, nodes) in grouped {
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("{dir}/ ({})", nodes.len()))
+                                .monospace()
+                                .size(11.5)
+                                .color(self.palette.text_secondary),
+                        )
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for node in nodes {
+                                let selected = self.selected_node == Some(node.id);
+                                let short = node
+                                    .rel_path
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&node.rel_path);
+                                let resp = ui.selectable_label(
+                                    selected,
+                                    RichText::new(if node.kind == crate::graph::NodeKind::Entry {
+                                        format!("★ {short}  [ENTRY]")
+                                    } else {
+                                        short.to_owned()
+                                    })
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(if node.kind == crate::graph::NodeKind::Entry {
+                                        self.palette.entry_color
+                                    } else {
+                                        self.palette.text_primary
+                                    }),
+                                );
+                                if resp.clicked() {
+                                    select_node_id = Some(node.id);
+                                    if self.active_tab == MainTab::Code {
+                                        open_editor_path = Some(node.file_path.clone());
+                                    } else if self.active_tab == MainTab::GitHistory {
+                                        open_git_rel = Some(node.rel_path.clone());
                                     }
                                 }
-                            });
-                            ui.separator();
-                            if ui.button("Open in Built-in Editor").clicked() {
-                                open_editor_path = Some(node.file_path.clone());
-                                ui.close_menu();
-                            }
-                            if ui.button("View Git History").clicked() {
-                                open_git_rel = Some(node.rel_path.clone());
-                                ui.close_menu();
+                                if resp.double_clicked() {
+                                    open_editor_path = Some(node.file_path.clone());
+                                }
+                                resp.context_menu(|ui| {
+                                    ui.menu_button("Open With ▶", |ui| {
+                                        for ide in &self.settings.external_ides {
+                                            if ui.button(&ide.name).clicked() {
+                                                open_ide_req =
+                                                    Some((ide.id.clone(), node.file_path.clone()));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                    ui.separator();
+                                    if ui.button("Open in Built-in Editor").clicked() {
+                                        open_editor_path = Some(node.file_path.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("View Git History").clicked() {
+                                        open_git_rel = Some(node.rel_path.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                         });
                     }
@@ -914,23 +991,17 @@ impl RustGraphApp {
 
                             let inc = graph.incoming_edges(node.id);
                             let out = graph.outgoing_edges(node.id);
-                            ui.label(
-                                RichText::new(format!(
-                                    "LOC: {}  •  Complexity: {}  •  Unsafe: {}",
-                                    node.loc, node.complexity, node.unsafe_count
-                                ))
-                                .small()
-                                .color(self.palette.text_secondary),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "Incoming Links: {}  •  Outgoing Links: {}",
-                                    inc.len(),
-                                    out.len()
-                                ))
-                                .small()
-                                .color(self.palette.crate_color),
-                            );
+
+                            // 2x2 Metric Stat Tiles
+                            ui.columns(2, |cols| {
+                                stat_tile(&mut cols[0], "LOC", &node.loc.to_string(), self.palette.text_primary, &self.palette);
+                                stat_tile(&mut cols[1], "COMPLEXITY", &node.complexity.to_string(), if node.complexity >= 20 { self.palette.warning } else { self.palette.fn_color }, &self.palette);
+                            });
+                            ui.add_space(4.0);
+                            ui.columns(2, |cols| {
+                                stat_tile(&mut cols[0], "INCOMING", &inc.len().to_string(), self.palette.crate_color, &self.palette);
+                                stat_tile(&mut cols[1], "OUTGOING", &out.len().to_string(), self.palette.accent, &self.palette);
+                            });
 
                             if let Some(blast) = &self.overlays.blast_radius
                                 && self.overlays.blast_radius_active {
@@ -1484,4 +1555,17 @@ impl eframe::App for RustGraphApp {
             }
         }
     }
+}
+
+fn stat_tile(ui: &mut Ui, label: &str, value: &str, value_color: egui::Color32, palette: &ThemePalette) {
+    Frame::new()
+        .fill(palette.elevated_bg)
+        .stroke(Stroke::new(1.0_f32, palette.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(label).size(9.5).strong().color(palette.text_muted));
+            ui.label(RichText::new(value).size(16.0).strong().monospace().color(value_color));
+        });
 }
