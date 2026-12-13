@@ -738,8 +738,13 @@ impl RustGraphApp {
             .resizable(true)
             .default_width(self.settings.sidebar_width)
             .min_width(180.0)
-            .max_width(420.0)
+            .max_width(360.0)
             .show(ctx, |ui| {
+                // Strictly bound content width so long paths in mega-repos (like rustc)
+                // can NEVER blow out the sidebar width or create a black gap.
+                let panel_w = ui.available_width();
+                ui.set_max_width(panel_w);
+
                 ui.label(
                     RichText::new("PROJECT EXPLORER")
                         .size(11.0)
@@ -759,13 +764,21 @@ impl RustGraphApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.sidebar_filter)
                         .hint_text("Filter files...")
-                        .desired_width(f32::INFINITY),
+                        .desired_width(panel_w - 4.0),
                 );
                 ui.add_space(6.0);
 
                 let filter = self.sidebar_filter.to_lowercase();
-                let mut grouped: std::collections::BTreeMap<String, Vec<&crate::graph::model::GraphNode>> =
-                    std::collections::BTreeMap::new();
+                let is_mega_repo = graph.nodes.len() > 300;
+                let max_folders = if filter.is_empty() && is_mega_repo {
+                    180
+                } else {
+                    400
+                };
+                let mut grouped: std::collections::BTreeMap<
+                    String,
+                    Vec<&crate::graph::model::GraphNode>,
+                > = std::collections::BTreeMap::new();
                 for node in &graph.nodes {
                     if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
                         continue;
@@ -778,73 +791,122 @@ impl RustGraphApp {
                     grouped.entry(dir).or_default().push(node);
                 }
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (dir, nodes) in grouped {
-                        egui::CollapsingHeader::new(
-                            RichText::new(format!("{dir}/ ({})", nodes.len()))
-                                .monospace()
-                                .size(11.5)
-                                .color(self.palette.text_secondary),
-                        )
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for node in nodes {
-                                let selected = self.selected_node == Some(node.id);
-                                let short = node
-                                    .rel_path
-                                    .rsplit('/')
-                                    .next()
-                                    .unwrap_or(&node.rel_path);
-                                let resp = ui.selectable_label(
-                                    selected,
-                                    RichText::new(if node.kind == crate::graph::NodeKind::Entry {
-                                        format!("★ {short}  [ENTRY]")
+                let total_folders = grouped.len();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_max_width(panel_w - 8.0);
+                        for (folder_idx, (dir, nodes)) in
+                            grouped.into_iter().take(max_folders).enumerate()
+                        {
+                            let short_dir = if dir.chars().count() > 28 {
+                                let tail: String = dir
+                                    .chars()
+                                    .rev()
+                                    .take(25)
+                                    .collect::<String>()
+                                    .chars()
+                                    .rev()
+                                    .collect();
+                                format!("…{tail}")
+                            } else {
+                                dir.clone()
+                            };
+                            let default_open = !is_mega_repo || !filter.is_empty() || folder_idx < 3;
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("{short_dir}/ ({})", nodes.len()))
+                                    .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                                    .color(self.palette.text_secondary),
+                            )
+                            .id_salt(&dir)
+                            .default_open(default_open)
+                            .show(ui, |ui| {
+                                for node in nodes.into_iter().take(120) {
+                                    let selected = self.selected_node == Some(node.id);
+                                    let short = node
+                                        .rel_path
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(&node.rel_path);
+                                    let label_text = if node.kind == crate::graph::NodeKind::Entry {
+                                        format!("★ {short} [ENTRY]")
                                     } else {
                                         short.to_owned()
-                                    })
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(if node.kind == crate::graph::NodeKind::Entry {
-                                        self.palette.entry_color
-                                    } else {
-                                        self.palette.text_primary
-                                    }),
-                                );
-                                if resp.clicked() {
-                                    select_node_id = Some(node.id);
-                                    if self.active_tab == MainTab::Code {
-                                        open_editor_path = Some(node.file_path.clone());
-                                    } else if self.active_tab == MainTab::GitHistory {
-                                        open_git_rel = Some(node.rel_path.clone());
+                                    };
+                                    let resp = ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(label_text)
+                                                    .font(egui::FontId::new(
+                                                        12.0,
+                                                        egui::FontFamily::Monospace,
+                                                    ))
+                                                    .color(
+                                                        if node.kind == crate::graph::NodeKind::Entry
+                                                        {
+                                                            self.palette.entry_color
+                                                        } else {
+                                                            self.palette.text_primary
+                                                        },
+                                                    ),
+                                            )
+                                            .fill(if selected {
+                                                self.palette.accent_soft
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            })
+                                            .stroke(Stroke::NONE)
+                                            .truncate(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(&node.rel_path);
+                                    if resp.clicked() {
+                                        select_node_id = Some(node.id);
+                                        if self.active_tab == MainTab::Code {
+                                            open_editor_path = Some(node.file_path.clone());
+                                        } else if self.active_tab == MainTab::GitHistory {
+                                            open_git_rel = Some(node.rel_path.clone());
+                                        }
                                     }
-                                }
-                                if resp.double_clicked() {
-                                    open_editor_path = Some(node.file_path.clone());
-                                }
-                                resp.context_menu(|ui| {
-                                    ui.menu_button("Open With ▶", |ui| {
-                                        for ide in &self.settings.external_ides {
-                                            if ui.button(&ide.name).clicked() {
-                                                open_ide_req =
-                                                    Some((ide.id.clone(), node.file_path.clone()));
-                                                ui.close_menu();
+                                    if resp.double_clicked() {
+                                        open_editor_path = Some(node.file_path.clone());
+                                    }
+                                    resp.context_menu(|ui| {
+                                        ui.menu_button("Open With ▶", |ui| {
+                                            for ide in &self.settings.external_ides {
+                                                if ui.button(&ide.name).clicked() {
+                                                    open_ide_req = Some((
+                                                        ide.id.clone(),
+                                                        node.file_path.clone(),
+                                                    ));
+                                                    ui.close_menu();
+                                                }
                                             }
+                                        });
+                                        ui.separator();
+                                        if ui.button("Open in Built-in Editor").clicked() {
+                                            open_editor_path = Some(node.file_path.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("View Git History").clicked() {
+                                            open_git_rel = Some(node.rel_path.clone());
+                                            ui.close_menu();
                                         }
                                     });
-                                    ui.separator();
-                                    if ui.button("Open in Built-in Editor").clicked() {
-                                        open_editor_path = Some(node.file_path.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("View Git History").clicked() {
-                                        open_git_rel = Some(node.rel_path.clone());
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
-                        });
-                    }
-                });
+                                }
+                            });
+                        }
+                        if total_folders > max_folders {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Showing {max_folders} of {total_folders} folders. Use Filter above to search."
+                                ))
+                                .small()
+                                .color(self.palette.text_muted),
+                            );
+                        }
+                    });
             });
 
         if let Some(nid) = select_node_id {
@@ -1221,12 +1283,13 @@ impl RustGraphApp {
                                 });
                             });
                             ui.horizontal(|ui| {
+                                let input_w = (ui.available_width() - 90.0).max(80.0);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.new_bookmark_name)
-                                        .hint_text("Bookmark name...")
-                                        .desired_width(140.0),
+                                        .hint_text("Bookmark...")
+                                        .desired_width(input_w),
                                 );
-                                if ui.small_button("+ Pin View").clicked()
+                                if ui.small_button("+ Pin").clicked()
                                     && !self.new_bookmark_name.trim().is_empty()
                                 {
                                     let name = std::mem::take(&mut self.new_bookmark_name);
@@ -1407,9 +1470,13 @@ impl RustGraphApp {
 
         let q = self.symbols_filter.to_lowercase();
         let mut row_idx = 0usize;
+        let max_rows = 300usize;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for node in &graph.nodes {
+            'outer: for node in &graph.nodes {
                 for sym in &node.symbols {
+                    if row_idx >= max_rows {
+                        break 'outer;
+                    }
                     if !self.settings.show_private_symbols && !sym.is_pub {
                         continue;
                     }

@@ -261,7 +261,14 @@ fn show_containers_view(
         row_y += max_h + gap_y;
     }
 
-    // Draw inter-crate curved arrows
+    // Draw inter-crate curved arrows (adaptive opacity on 100+ crate mega-repos)
+    let hovered_crate = hover_pos.and_then(|hp| {
+        crate_rects
+            .iter()
+            .find(|(_, r)| r.contains(hp))
+            .map(|(name, _)| name.as_str())
+    });
+    let dense_crates = crate_edges.len() > 40;
     for (from_c, to_c) in &crate_edges {
         let (Some(&r1), Some(&r2)) = (crate_rects.get(from_c), crate_rects.get(to_c)) else {
             continue;
@@ -269,6 +276,19 @@ fn show_containers_view(
         if !rect.intersects(r1.union(r2)) {
             continue;
         }
+        let touches_hov = hovered_crate.is_some_and(|h| h == from_c || h == to_c);
+        let alpha = if touches_hov {
+            225
+        } else if dense_crates {
+            34
+        } else {
+            150
+        };
+        let base_col = if touches_hov {
+            palette.accent
+        } else {
+            palette.crate_color
+        };
         let p1 = r1.center();
         let p2 = r2.center();
         let mid = Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 32.0 * camera.zoom);
@@ -285,13 +305,8 @@ fn show_containers_view(
         painter.add(egui::Shape::line(
             pts,
             Stroke::new(
-                (2.0 * camera.zoom).clamp(1.0, 3.0),
-                Color32::from_rgba_unmultiplied(
-                    palette.crate_color.r(),
-                    palette.crate_color.g(),
-                    palette.crate_color.b(),
-                    160,
-                ),
+                (if touches_hov { 2.4 } else { 1.6 } * camera.zoom).clamp(1.0, 3.0),
+                Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), alpha),
             ),
         ));
     }
