@@ -1567,12 +1567,18 @@ impl eframe::App for RustGraphApp {
                                         }
                                     }
                                 }
-                                GitHistoryAction::CopyCommitHash(oid) => {
-                                    ctx.copy_text(oid.clone());
-                                    self.show_toast(format!(
-                                        "Copied commit hash {}",
-                                        &oid[..7.min(oid.len())]
-                                    ));
+                                GitHistoryAction::CopyText(text) => {
+                                    let preview = if text.len() > 40 {
+                                        format!("{} chars to clipboard", text.len())
+                                    } else {
+                                        text.clone()
+                                    };
+                                    ctx.copy_text(text);
+                                    self.show_toast(format!("Copied {preview}"));
+                                }
+                                GitHistoryAction::FontSizeChanged => {
+                                    self.palette = apply_theme(ctx, &self.settings);
+                                    let _ = self.settings.save();
                                 }
                                 GitHistoryAction::OpenCurrentInIde => {
                                     let target_rel = match self.git_history.scope {
