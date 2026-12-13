@@ -20,6 +20,9 @@ use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
 use crate::ide::{merge_detected_ides, open_in_ide, reveal_in_explorer};
 use crate::parser::workspace::{normalize_project_root, parse_workspace};
 use crate::theme::{ThemePalette, apply_fonts, apply_theme};
+use crate::ui::components::{
+    SPACE_SM, badge_pill, nav_tab_button, section_kicker, surface_card,
+};
 use crate::ui::code_editor::{
     EditorAction, EditorTab, EditorUiState, format_file_with_rustfmt, show_code_editor,
 };
@@ -580,34 +583,21 @@ impl RustGraphApp {
 
                         if !self.show_hub {
                             ui.separator();
-                            for tab in [
+                            for (idx, tab) in [
                                 MainTab::Graph,
                                 MainTab::Code,
                                 MainTab::GitHistory,
                                 MainTab::Crates,
                                 MainTab::Symbols,
-                            ] {
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
                                 let active = self.active_tab == tab;
-                                let btn = egui::Button::new(
-                                    RichText::new(tab.label())
-                                        .strong()
-                                        .color(if active {
-                                            self.palette.accent
-                                        } else {
-                                            self.palette.text_secondary
-                                        }),
-                                )
-                                .fill(if active {
-                                    self.palette.accent_soft
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .stroke(if active {
-                                    Stroke::new(1.0_f32, self.palette.accent)
-                                } else {
-                                    Stroke::NONE
-                                });
-                                if ui.add(btn).clicked() {
+                                let hint = format!("{} (Ctrl+{})", tab.label(), idx + 1);
+                                if nav_tab_button(ui, tab.label(), active, &hint, &self.palette)
+                                    .clicked()
+                                {
                                     self.active_tab = tab;
                                     if tab == MainTab::GitHistory && !self.git_history.loaded_once {
                                         self.open_repo_git_history();
@@ -1180,16 +1170,18 @@ impl RustGraphApp {
         let mut open_ide: Option<(String, PathBuf, usize)> = None;
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Project Symbol Index").strong().size(15.0));
+            section_kicker(ui, "PROJECT SYMBOL INDEX", &self.palette);
+            ui.add_space(SPACE_SM);
             ui.add(
                 egui::TextEdit::singleline(&mut self.symbols_filter)
                     .hint_text("Filter functions, structs, traits, variables...")
-                    .desired_width(320.0),
+                    .desired_width(340.0),
             );
         });
         ui.separator();
 
         let q = self.symbols_filter.to_lowercase();
+        let mut row_idx = 0usize;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for node in &graph.nodes {
                 for sym in &node.symbols {
@@ -1202,29 +1194,57 @@ impl RustGraphApp {
                     {
                         continue;
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("[{}]", sym.kind.badge()))
-                                .monospace()
-                                .color(self.palette.accent),
-                        );
-                        ui.label(RichText::new(&sym.name).strong().monospace());
-                        ui.label(
-                            RichText::new(format!("{} : {}", node.rel_path, sym.line))
-                                .monospace()
-                                .small()
-                                .color(self.palette.text_muted),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(ide) = self.settings.default_ide()
-                                && ui.small_button(format!("Open in {}", ide.name)).clicked() {
-                                    open_ide = Some((ide.id.clone(), node.file_path.clone(), sym.line));
-                                }
-                            if ui.small_button("View Code").clicked() {
-                                open_editor = Some((node.file_path.clone(), sym.line));
-                            }
+                    let row_bg = if row_idx % 2 == 1 {
+                        self.palette.panel_bg
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    row_idx += 1;
+                    Frame::new()
+                        .fill(row_bg)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                badge_pill(
+                                    ui,
+                                    sym.kind.badge(),
+                                    self.palette.accent,
+                                    self.palette.accent_soft,
+                                    None,
+                                );
+                                ui.label(
+                                    RichText::new(&sym.name)
+                                        .strong()
+                                        .font(egui::FontId::new(12.5, egui::FontFamily::Monospace)),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{} : {}", node.rel_path, sym.line))
+                                        .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                                        .color(self.palette.text_muted),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if let Some(ide) = self.settings.default_ide()
+                                        && ui
+                                            .small_button(format!("Open in {}", ide.name))
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                    {
+                                        open_ide = Some((
+                                            ide.id.clone(),
+                                            node.file_path.clone(),
+                                            sym.line,
+                                        ));
+                                    }
+                                    if ui
+                                        .small_button("View Code")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        open_editor = Some((node.file_path.clone(), sym.line));
+                                    }
+                                });
+                            });
                         });
-                    });
                 }
             }
         });
@@ -1249,13 +1269,38 @@ impl eframe::App for RustGraphApp {
                 self.open_project(path.clone());
             }
 
-        // Global shortcuts
+        // Global keyboard navigation & accessibility shortcuts
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) && self.graph.is_some() {
             self.palette_state.open = !self.palette_state.open;
             self.palette_state.query.clear();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
-            self.settings_modal.open = true;
+            self.settings_modal.open = !self.settings_modal.open;
+        }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::T)) {
+            self.settings.theme_mode.toggle();
+            self.palette = apply_theme(ctx, &self.settings);
+            let _ = self.settings.save();
+        }
+        if self.graph.is_some() && !self.show_hub {
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num1)) {
+                self.active_tab = MainTab::Graph;
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num2)) {
+                self.active_tab = MainTab::Code;
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num3)) {
+                self.active_tab = MainTab::GitHistory;
+                if !self.git_history.loaded_once {
+                    self.open_repo_git_history();
+                }
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num4)) {
+                self.active_tab = MainTab::Crates;
+            } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num5)) {
+                self.active_tab = MainTab::Symbols;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.settings_modal.open = false;
+            self.export_modal_open = false;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Equals)) {
             self.settings.ui_scale = (self.settings.ui_scale + 0.1).clamp(0.75, 2.0);
@@ -1802,14 +1847,8 @@ impl eframe::App for RustGraphApp {
 }
 
 fn stat_tile(ui: &mut Ui, label: &str, value: &str, value_color: egui::Color32, palette: &ThemePalette) {
-    Frame::new()
-        .fill(palette.elevated_bg)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).size(9.5).strong().color(palette.text_muted));
-            ui.label(RichText::new(value).size(16.0).strong().monospace().color(value_color));
-        });
+    surface_card(ui, palette.elevated_bg, palette.border, 6, 7.0, |ui| {
+        ui.label(RichText::new(label).size(9.5).strong().color(palette.text_muted));
+        ui.label(RichText::new(value).size(16.0).strong().monospace().color(value_color));
+    });
 }

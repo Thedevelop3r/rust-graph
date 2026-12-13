@@ -10,6 +10,7 @@ use crate::config::AppSettings;
 use crate::git::BlameLine;
 use crate::graph::ProjectGraph;
 use crate::theme::ThemePalette;
+use crate::ui::components::{code_zoom_controls, empty_state};
 use crate::ui::syntax::highlight_rust_code_with_highlight;
 
 #[derive(Debug, Clone)]
@@ -139,13 +140,13 @@ pub fn show_code_editor(
     let mut action = None;
 
     if tabs.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("Select any file from the Project Explorer or Graph to view and edit it here.")
-                    .size(14.5)
-                    .color(palette.text_muted),
-            );
-        });
+        empty_state(
+            ui,
+            "No File Open",
+            "Click any file in the Project Explorer, Graph Canvas, or press Ctrl+K to open it here.",
+            None,
+            palette,
+        );
         return None;
     }
 
@@ -852,24 +853,9 @@ pub fn show_code_editor(
                 );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Code Font Zoom Controls (Ctrl+Scroll also works!)
-                    if ui.small_button(" + ").on_hover_text("Zoom in code (Ctrl+Scroll)").clicked() {
-                        settings.code_font_size = (settings.code_font_size + 1.0).clamp(8.0, 32.0);
+                    if code_zoom_controls(ui, &mut settings.code_font_size, palette) {
                         action = Some(EditorAction::FontSizeChanged);
                     }
-                    if ui
-                        .small_button(format!("{:.0}pt", settings.code_font_size))
-                        .on_hover_text("Click to reset code font size to 13.5pt")
-                        .clicked()
-                    {
-                        settings.code_font_size = 13.5;
-                        action = Some(EditorAction::FontSizeChanged);
-                    }
-                    if ui.small_button(" - ").on_hover_text("Zoom out code (Ctrl+Scroll)").clicked() {
-                        settings.code_font_size = (settings.code_font_size - 1.0).clamp(8.0, 32.0);
-                        action = Some(EditorAction::FontSizeChanged);
-                    }
-                    ui.label(RichText::new("Code Zoom:").small().color(palette.text_muted));
                     ui.separator();
                     ui.toggle_value(&mut settings.word_wrap, "Wrap");
                 });

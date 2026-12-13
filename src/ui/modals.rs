@@ -447,6 +447,29 @@ pub fn show_settings_modal(
                             }
                         }
                     });
+                    ui.add_space(10.0);
+                    settings_card(ui, "KEYBOARD SHORTCUTS", palette, |ui| {
+                        for (keys, desc) in [
+                            ("Ctrl + 1..5", "Switch between Graph, Code, Git History, Crates, Symbols"),
+                            ("Ctrl + K", "Open Fuzzy Command Palette"),
+                            ("Ctrl + F / H", "Find / Replace in Code Editor or Git History"),
+                            ("Ctrl + G", "Go to Line in Code Editor or Git History"),
+                            ("Ctrl + Scroll", "Zoom Code Font Size smoothly"),
+                            ("Ctrl + S", "Save active file atomically"),
+                            ("Ctrl + Shift + T", "Toggle Dark / Light Theme"),
+                            ("Ctrl + ,", "Open / Close Settings"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{keys:<18}"))
+                                        .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                                        .strong()
+                                        .color(palette.accent),
+                                );
+                                ui.label(RichText::new(desc).small().color(palette.text_secondary));
+                            });
+                        }
+                    });
                 }
                 SettingsTab::ExternalIdes => {
                     ui.horizontal(|ui| {

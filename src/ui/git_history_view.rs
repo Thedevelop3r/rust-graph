@@ -3,6 +3,7 @@ use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout,
 use crate::config::{AppSettings, DiffViewMode};
 use crate::git::{CommitFileChange, DiffRow, DiffRowKind, GitCommit};
 use crate::theme::ThemePalette;
+use crate::ui::components::{code_zoom_controls, empty_state};
 use crate::ui::syntax::highlight_rust_code;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,13 +69,13 @@ pub fn show_git_history_view(
     let mut action = None;
 
     if !state.is_git_repo {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("This folder is not a Git repository. Initialize Git to browse commit history & diffs.")
-                    .size(14.5)
-                    .color(palette.text_muted),
-            );
-        });
+        empty_state(
+            ui,
+            "Not a Git Repository",
+            "Initialize Git in this workspace to inspect commit timelines, diffs, and inline blame.",
+            None,
+            palette,
+        );
         return None;
     }
 
@@ -859,37 +860,9 @@ pub fn show_git_history_view(
                             );
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .small_button(" + ")
-                                    .on_hover_text("Zoom in code (Ctrl+Scroll)")
-                                    .clicked()
-                                {
-                                    settings.code_font_size =
-                                        (settings.code_font_size + 1.0).clamp(8.0, 32.0);
+                                if code_zoom_controls(ui, &mut settings.code_font_size, palette) {
                                     action = Some(GitHistoryAction::FontSizeChanged);
                                 }
-                                if ui
-                                    .small_button(format!("{:.0}pt", settings.code_font_size))
-                                    .on_hover_text("Reset code font size to 13.5pt")
-                                    .clicked()
-                                {
-                                    settings.code_font_size = 13.5;
-                                    action = Some(GitHistoryAction::FontSizeChanged);
-                                }
-                                if ui
-                                    .small_button(" - ")
-                                    .on_hover_text("Zoom out code (Ctrl+Scroll)")
-                                    .clicked()
-                                {
-                                    settings.code_font_size =
-                                        (settings.code_font_size - 1.0).clamp(8.0, 32.0);
-                                    action = Some(GitHistoryAction::FontSizeChanged);
-                                }
-                                ui.label(
-                                    RichText::new("Code Zoom:")
-                                        .small()
-                                        .color(palette.text_muted),
-                                );
                                 ui.separator();
                                 ui.toggle_value(&mut settings.word_wrap, "Wrap");
                             });
