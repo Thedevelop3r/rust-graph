@@ -82,6 +82,9 @@ impl TreemapColorBy {
 pub struct AltViewsState {
     pub expanded_crates: HashSet<String>,
     pub treemap_color_by: TreemapColorBy,
+    pub treemap_drill_crate: Option<String>,
+    pub treemap_cache_key: (u32, u32, usize, Option<String>),
+    pub treemap_cached_tiles: Vec<(usize, Rect)>,
     pub story_root_node: Option<usize>,
     pub data_model_crate_filter: Option<String>,
     pub radial_hovered: Option<usize>,
@@ -857,15 +860,36 @@ fn show_treemap_view(
         return None;
     }
 
-    let mut sorted_nodes: Vec<(usize, f32)> = graph
-        .nodes
-        .iter()
-        .map(|n| (n.id, (n.loc.max(10)) as f32))
-        .collect();
-    sorted_nodes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let cache_key = (
+        inner.width() as u32,
+        inner.height() as u32,
+        graph.nodes.len(),
+        state.treemap_drill_crate.clone(),
+    );
+    if state.treemap_cache_key != cache_key || state.treemap_cached_tiles.is_empty() {
+        let mut sorted_nodes: Vec<(usize, f32)> = graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                state
+                    .treemap_drill_crate
+                    .as_deref()
+                    .map(|c| n.crate_name == c)
+                    .unwrap_or(true)
+            })
+            .map(|n| (n.id, (n.loc.max(10)) as f32))
+            .collect();
+        sorted_nodes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Cap to top 280 largest files so mega-repos stay crisp, readable, and instant 60fps
+        sorted_nodes.truncate(280);
 
-    let mut tile_rects: Vec<(usize, Rect)> = Vec::with_capacity(sorted_nodes.len());
-    layout_treemap_slice(&sorted_nodes, inner, true, &mut tile_rects);
+        let mut tile_rects: Vec<(usize, Rect)> = Vec::with_capacity(sorted_nodes.len());
+        layout_treemap_slice(&sorted_nodes, inner, true, &mut tile_rects);
+        state.treemap_cached_tiles = tile_rects;
+        state.treemap_cache_key = cache_key;
+    }
+
+    let tile_rects = &state.treemap_cached_tiles;
 
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let click_pos = if response.clicked() {
@@ -882,7 +906,7 @@ fn show_treemap_view(
     let mut action = None;
     let mut hovered_tip: Option<String> = None;
 
-    for (nid, trect) in tile_rects {
+    for &(nid, trect) in tile_rects {
         let Some(n) = graph.node_by_id(nid) else {
             continue;
         };

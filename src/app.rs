@@ -82,8 +82,10 @@ pub struct RustGraphApp {
     active_tab: MainTab,
     show_hub: bool,
 
-    // Loaded project data
-    graph: Option<ProjectGraph>,
+    // Loaded project data (Arc eliminates per-frame deep clones on mega-repos!)
+    graph: Option<Arc<ProjectGraph>>,
+    cached_sidebar_folders: Vec<(String, Vec<usize>)>,
+    cached_sidebar_filter: String,
     workspace_state: WorkspaceState,
     new_bookmark_name: String,
     audit: GraphAudit,
@@ -158,6 +160,8 @@ impl RustGraphApp {
             active_tab: MainTab::Graph,
             show_hub: true,
             graph: None,
+            cached_sidebar_folders: Vec::new(),
+            cached_sidebar_filter: String::new(),
             workspace_state: WorkspaceState::default(),
             new_bookmark_name: String::new(),
             audit: GraphAudit::default(),
@@ -237,13 +241,15 @@ impl RustGraphApp {
         let tx = self.parse_tx.clone();
         let layout = self.settings.default_layout;
         let enable_git = self.settings.enable_git_indexing;
+        let include_tests = self.settings.include_tests_and_examples;
 
         // Use 16MB stack so deep ASTs / large workspaces never overflow Windows thread stack
         let _ = thread::Builder::new()
             .name("workspace-loader".to_owned())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                let res = parse_workspace_with_progress(&root, Some(progress))
+                let res =
+                    parse_workspace_with_progress(&root, include_tests, Some(progress))
                     .map(|ws| {
                         let graph = build_project_graph(ws, layout);
                         let audit = compute_audit(&graph);
@@ -317,7 +323,22 @@ impl RustGraphApp {
                     self.heatmap_base_ref = None;
                     self.git_heatmap = job.git_heatmap;
                     self.audit = job.audit;
-                    self.graph = Some(job.graph);
+
+                    // Auto-open mega-repos (> 500 files, multi-crate) in Containers view for instant 60fps clarity
+                    if job.graph.nodes.len() > 500 && job.graph.workspace_crate_count() > 1 {
+                        self.overlays.view_mode = GraphViewMode::Containers;
+                        self.camera.pan = egui::vec2(18.0, 20.0);
+                        self.camera.zoom = 0.92;
+                        self.needs_initial_fit = false;
+                        self.show_toast(format!(
+                            "Loaded {} files ({} crates) — opened in Containers view",
+                            job.graph.nodes.len(),
+                            job.graph.workspace_crate_count()
+                        ));
+                    }
+
+                    self.graph = Some(Arc::new(job.graph));
+                    self.rebuild_sidebar_cache();
                     ctx.request_repaint();
                 }
                 Err(err) => {
@@ -703,7 +724,8 @@ impl RustGraphApp {
                                                 )
                                                 .changed()
                                             {
-                                                if let Some(g) = &mut self.graph {
+                                                if let Some(g_arc) = &mut self.graph {
+                                                    let g = Arc::make_mut(g_arc);
                                                     for n in &mut g.nodes {
                                                         n.pinned = false;
                                                     }
@@ -725,10 +747,36 @@ impl RustGraphApp {
             });
     }
 
-    fn show_left_sidebar(&mut self, ctx: &egui::Context) {
-        let Some(graph) = self.graph.clone() else {
+    fn rebuild_sidebar_cache(&mut self) {
+        self.cached_sidebar_folders.clear();
+        self.cached_sidebar_filter = self.sidebar_filter.clone();
+        let Some(graph) = &self.graph else {
             return;
         };
+        let filter = self.sidebar_filter.to_lowercase();
+        let mut grouped: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for node in &graph.nodes {
+            if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
+                continue;
+            }
+            let dir = node
+                .rel_path
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_owned())
+                .unwrap_or_else(|| ".".to_owned());
+            grouped.entry(dir).or_default().push(node.id);
+        }
+        self.cached_sidebar_folders = grouped.into_iter().collect();
+    }
+
+    fn show_left_sidebar(&mut self, ctx: &egui::Context) {
+        let Some(graph) = self.graph.as_ref().map(Arc::clone) else {
+            return;
+        };
+        if self.sidebar_filter != self.cached_sidebar_filter {
+            self.rebuild_sidebar_cache();
+        }
         let mut open_editor_path: Option<PathBuf> = None;
         let mut open_ide_req: Option<(String, PathBuf)> = None;
         let mut open_git_rel: Option<String> = None;
@@ -768,36 +816,23 @@ impl RustGraphApp {
                 );
                 ui.add_space(6.0);
 
-                let filter = self.sidebar_filter.to_lowercase();
                 let is_mega_repo = graph.nodes.len() > 300;
-                let max_folders = if filter.is_empty() && is_mega_repo {
+                let max_folders = if self.sidebar_filter.is_empty() && is_mega_repo {
                     180
                 } else {
                     400
                 };
-                let mut grouped: std::collections::BTreeMap<
-                    String,
-                    Vec<&crate::graph::model::GraphNode>,
-                > = std::collections::BTreeMap::new();
-                for node in &graph.nodes {
-                    if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
-                        continue;
-                    }
-                    let dir = node
-                        .rel_path
-                        .rsplit_once('/')
-                        .map(|(d, _)| d.to_owned())
-                        .unwrap_or_else(|| ".".to_owned());
-                    grouped.entry(dir).or_default().push(node);
-                }
+                let total_folders = self.cached_sidebar_folders.len();
 
-                let total_folders = grouped.len();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_max_width(panel_w - 8.0);
-                        for (folder_idx, (dir, nodes)) in
-                            grouped.into_iter().take(max_folders).enumerate()
+                        for (folder_idx, (dir, node_ids)) in self
+                            .cached_sidebar_folders
+                            .iter()
+                            .take(max_folders)
+                            .enumerate()
                         {
                             let short_dir = if dir.chars().count() > 28 {
                                 let tail: String = dir
@@ -812,16 +847,20 @@ impl RustGraphApp {
                             } else {
                                 dir.clone()
                             };
-                            let default_open = !is_mega_repo || !filter.is_empty() || folder_idx < 3;
+                            let default_open =
+                                !is_mega_repo || !self.sidebar_filter.is_empty() || folder_idx < 3;
                             egui::CollapsingHeader::new(
-                                RichText::new(format!("{short_dir}/ ({})", nodes.len()))
+                                RichText::new(format!("{short_dir}/ ({})", node_ids.len()))
                                     .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
                                     .color(self.palette.text_secondary),
                             )
-                            .id_salt(&dir)
+                            .id_salt(dir)
                             .default_open(default_open)
                             .show(ui, |ui| {
-                                for node in nodes.into_iter().take(120) {
+                                for &nid in node_ids.iter().take(120) {
+                                    let Some(node) = graph.node_by_id(nid) else {
+                                        continue;
+                                    };
                                     let selected = self.selected_node == Some(node.id);
                                     let short = node
                                         .rel_path
@@ -1759,7 +1798,8 @@ impl eframe::App for RustGraphApp {
                         }
 
                         let mut canvas_act = None;
-                        if let Some(g) = &mut self.graph {
+                        if let Some(g_arc) = &mut self.graph {
+                            let g = Arc::make_mut(g_arc);
                             canvas_act = show_graph_canvas(
                                 ui,
                                 g,
@@ -1819,7 +1859,7 @@ impl eframe::App for RustGraphApp {
                         }
                     }
                     MainTab::Code => {
-                        let graph_ref = self.graph.as_ref();
+                        let graph_ref = self.graph.as_deref();
                         let act = show_code_editor(
                             ui,
                             &mut self.editor_tabs,

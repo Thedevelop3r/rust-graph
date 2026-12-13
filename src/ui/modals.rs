@@ -422,6 +422,9 @@ pub fn show_settings_modal(
                     if ui.checkbox(&mut settings.show_private_symbols, "Show private functions, structs & variables").changed() {
                         action = Some(SettingsModalAction::Changed);
                     }
+                    if ui.checkbox(&mut settings.include_tests_and_examples, "Include tests/, benches/, examples/ when parsing (slower on mega-repos)").changed() {
+                        action = Some(SettingsModalAction::Changed);
+                    }
                     if ui.checkbox(&mut settings.auto_reload_on_save, "Auto-reload graph when files change on disk").changed() {
                         action = Some(SettingsModalAction::Changed);
                     }

@@ -81,6 +81,8 @@ pub struct ProjectGraph {
     pub name: String,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    pub incoming_adj: Vec<Vec<usize>>,
+    pub outgoing_adj: Vec<Vec<usize>>,
     pub crates: Vec<CrateInfo>,
     pub trait_impls: Vec<TraitImplInfo>,
     pub path_to_node: HashMap<PathBuf, usize>,
@@ -88,12 +90,38 @@ pub struct ProjectGraph {
 }
 
 impl ProjectGraph {
+    pub fn rebuild_adjacency(&mut self) {
+        let n = self.nodes.len();
+        self.incoming_adj = vec![Vec::new(); n];
+        self.outgoing_adj = vec![Vec::new(); n];
+        for (ei, e) in self.edges.iter().enumerate() {
+            if e.from < n && e.to < n {
+                self.outgoing_adj[e.from].push(ei);
+                self.incoming_adj[e.to].push(ei);
+            }
+        }
+    }
+
     pub fn incoming_edges(&self, node_id: usize) -> Vec<&GraphEdge> {
-        self.edges.iter().filter(|e| e.to == node_id).collect()
+        if let Some(indices) = self.incoming_adj.get(node_id) {
+            indices
+                .iter()
+                .filter_map(|&ei| self.edges.get(ei))
+                .collect()
+        } else {
+            self.edges.iter().filter(|e| e.to == node_id).collect()
+        }
     }
 
     pub fn outgoing_edges(&self, node_id: usize) -> Vec<&GraphEdge> {
-        self.edges.iter().filter(|e| e.from == node_id).collect()
+        if let Some(indices) = self.outgoing_adj.get(node_id) {
+            indices
+                .iter()
+                .filter_map(|&ei| self.edges.get(ei))
+                .collect()
+        } else {
+            self.edges.iter().filter(|e| e.from == node_id).collect()
+        }
     }
 
     pub fn node_by_id(&self, id: usize) -> Option<&GraphNode> {

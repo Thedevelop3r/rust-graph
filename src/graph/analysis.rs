@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn detects_cycles_orphans_and_blast_radius() {
-        let graph = ProjectGraph {
+        let mut graph = ProjectGraph {
             root: PathBuf::from("."),
             name: "demo".into(),
             nodes: vec![
@@ -191,11 +191,14 @@ mod tests {
                 GraphEdge { from: 1, to: 2, kind: EdgeKind::Import, label: None },
                 GraphEdge { from: 2, to: 1, kind: EdgeKind::Import, label: None },
             ],
+            incoming_adj: Vec::new(),
+            outgoing_adj: Vec::new(),
             crates: Vec::new(),
             trait_impls: Vec::new(),
             path_to_node: HashMap::new(),
             rel_to_node: HashMap::new(),
         };
+        graph.rebuild_adjacency();
 
         let audit = compute_audit(&graph);
         assert_eq!(audit.cycle_group_count, 1);

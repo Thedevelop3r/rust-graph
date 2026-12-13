@@ -28,11 +28,12 @@ pub fn normalize_project_root(input: &Path) -> PathBuf {
 
 #[allow(dead_code)]
 pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
-    parse_workspace_with_progress(input_path, None)
+    parse_workspace_with_progress(input_path, false, None)
 }
 
 pub fn parse_workspace_with_progress(
     input_path: &Path,
+    include_tests_and_examples: bool,
     progress: Option<Arc<ParseProgress>>,
 ) -> Result<ParsedWorkspace> {
     let root = normalize_project_root(input_path);
@@ -77,7 +78,7 @@ pub fn parse_workspace_with_progress(
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            !matches!(
+            let always_skip = matches!(
                 name.as_ref(),
                 "target"
                     | ".git"
@@ -88,7 +89,20 @@ pub fn parse_workspace_with_progress(
                     | "third_party"
                     | ".cargo"
                     | "dist"
-            )
+            );
+            if always_skip {
+                return false;
+            }
+            if !include_tests_and_examples
+                && e.file_type().is_dir()
+                && matches!(
+                    name.as_ref(),
+                    "tests" | "test" | "benches" | "examples" | "fixtures"
+                )
+            {
+                return false;
+            }
+            true
         })
         .flatten()
     {

@@ -187,6 +187,7 @@ pub struct AppSettings {
 
     pub default_layout: LayoutAlgorithm,
     pub show_private_symbols: bool,
+    pub include_tests_and_examples: bool,
     pub auto_reload_on_save: bool,
     pub watcher_debounce_ms: u64,
     pub enable_git_indexing: bool,
@@ -230,6 +231,7 @@ impl Default for AppSettings {
 
             default_layout: LayoutAlgorithm::Hierarchical,
             show_private_symbols: true,
+            include_tests_and_examples: false,
             auto_reload_on_save: true,
             watcher_debounce_ms: 350,
             enable_git_indexing: true,

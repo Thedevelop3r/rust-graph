@@ -240,26 +240,42 @@ pub fn show_graph_canvas(
 
     let card_w = settings.node_density.card_width();
     let max_syms = settings.node_density.max_symbols_shown();
-    let node_rects: Vec<(usize, Rect)> = graph
-        .nodes
-        .iter()
-        .map(|node| {
-            let shown_syms = node
-                .symbols
+
+    // Compute visible world bounds FIRST so mega-repos (10k+ files) only lay out visible nodes O(visible)
+    let world_min = camera.screen_to_world(rect, rect.min) - Vec2::new(card_w + 60.0, 260.0);
+    let world_max = camera.screen_to_world(rect, rect.max) + Vec2::new(60.0, 60.0);
+
+    let mut node_rects: Vec<(usize, Rect)> = Vec::new();
+    let mut rect_map: HashMap<usize, Rect> = HashMap::new();
+    for node in &graph.nodes {
+        let is_focused = *selected_node == Some(node.id) || *dragging_node == Some(node.id);
+        if !is_focused
+            && (node.pos.x < world_min.x
+                || node.pos.x > world_max.x
+                || node.pos.y < world_min.y
+                || node.pos.y > world_max.y)
+        {
+            continue;
+        }
+        let shown_syms = if camera.zoom < 0.45 {
+            0
+        } else {
+            node.symbols
                 .iter()
                 .filter(|s| settings.show_private_symbols || s.is_pub)
                 .count()
-                .min(max_syms);
-            let card_h = if camera.zoom < 0.45 {
-                72.0
-            } else {
-                82.0 + (shown_syms as f32) * 18.0
-            };
-            let min = camera.world_to_screen(rect, node.pos);
-            let r = Rect::from_min_size(min, Vec2::new(card_w * camera.zoom, card_h * camera.zoom));
-            (node.id, r)
-        })
-        .collect();
+                .min(max_syms)
+        };
+        let card_h = if camera.zoom < 0.45 {
+            72.0
+        } else {
+            82.0 + (shown_syms as f32) * 18.0
+        };
+        let min = camera.world_to_screen(rect, node.pos);
+        let r = Rect::from_min_size(min, Vec2::new(card_w * camera.zoom, card_h * camera.zoom));
+        node_rects.push((node.id, r));
+        rect_map.insert(node.id, r);
+    }
 
     // Pointer interaction for nodes & canvas pan (only when canvas itself is hovered, preventing Area/popup bleed)
     let pointer_pos = ui.input(|i| i.pointer.interact_pos());
@@ -333,10 +349,12 @@ pub fn show_graph_canvas(
         }
     }
 
-    // Draw edges (adapt opacity for large graphs so dense repos stay crisp and readable)
-    let rect_map: HashMap<usize, Rect> = node_rects.iter().copied().collect();
+    // Draw edges (viewport-culled + background edge budget for 60fps on mega-repos)
     let is_dense_graph = graph.edges.len() > 100;
     let active_focus_node = hovered_node.or(*selected_node);
+    let max_bg_edges: usize = if graph.edges.len() > 600 { 420 } else { usize::MAX };
+    let mut bg_edges_drawn = 0usize;
+
     for edge in &graph.edges {
         let (Some(&r_from), Some(&r_to)) = (rect_map.get(&edge.from), rect_map.get(&edge.to))
         else {
@@ -350,6 +368,12 @@ pub fn show_graph_canvas(
         let touches_active = active_focus_node
             .map(|nid| edge.from == nid || edge.to == nid)
             .unwrap_or(false);
+        if !touches_active && !is_cycle {
+            if bg_edges_drawn >= max_bg_edges {
+                continue;
+            }
+            bg_edges_drawn += 1;
+        }
         let mut alpha = if touches_active {
             0.95f32
         } else if is_dense_graph {
@@ -979,7 +1003,9 @@ fn draw_minimap(
     let gw = (max_x - min_x).max(1.0);
     let gh = (max_y - min_y).max(1.0);
 
-    for node in &graph.nodes {
+    // Sample evenly when graph has > 500 nodes so minimap stays < 0.05ms/frame
+    let sample_step = (graph.nodes.len() / 500).max(1);
+    for node in graph.nodes.iter().step_by(sample_step) {
         let nx = map_rect.min.x + ((node.pos.x - min_x) / gw) * map_rect.width();
         let ny = map_rect.min.y + ((node.pos.y - min_y) / gh) * map_rect.height();
         let col = if node.kind == NodeKind::Entry {

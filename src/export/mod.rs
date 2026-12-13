@@ -357,6 +357,8 @@ mod tests {
                 kind: EdgeKind::Import,
                 label: None,
             }],
+            incoming_adj: Vec::new(),
+            outgoing_adj: Vec::new(),
             crates: Vec::new(),
             trait_impls: Vec::new(),
             path_to_node: HashMap::new(),

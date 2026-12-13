@@ -152,11 +152,14 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
         name: workspace.name,
         nodes,
         edges,
+        incoming_adj: Vec::new(),
+        outgoing_adj: Vec::new(),
         crates: workspace.crates,
         trait_impls,
         path_to_node,
         rel_to_node,
     };
+    graph.rebuild_adjacency();
 
     apply_layout(&mut graph, layout, 270.0);
     graph
