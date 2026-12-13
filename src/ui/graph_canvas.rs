@@ -146,7 +146,6 @@ pub enum CanvasAction {
     CopyPath(String),
     RevealInExplorer(PathBuf),
     ChooseAnotherIde,
-    OpenExportModal,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,13 +194,12 @@ pub fn show_graph_canvas(
         }
     }
 
-    // Dispatch alternate human-readable visualization modes
+    // Dispatch alternate human-readable visualization modes (controls live in the docked left tool rail)
     if overlays.view_mode == GraphViewMode::Traits {
         draw_traits_view(&painter, rect, graph, camera, settings, palette);
         if response.dragged() {
             camera.pan += response.drag_delta();
         }
-        draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
         draw_zoom_controls(ui, rect, camera, graph, settings, palette);
         return action;
     }
@@ -221,7 +219,6 @@ pub fn show_graph_canvas(
             settings,
             palette,
         );
-        draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
         if !matches!(mode, GraphViewMode::Treemap | GraphViewMode::RadialChord) {
             draw_zoom_controls(ui, rect, camera, graph, settings, palette);
         }
@@ -741,9 +738,6 @@ pub fn show_graph_canvas(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
-    // Floating top overlay & visualization mode bar
-    draw_overlay_bar(ui, rect, overlays, camera, settings, palette, &mut action);
-
     // Floating minimap & zoom controls
     draw_minimap(ui, &painter, rect, graph, camera, card_w, palette);
     draw_zoom_controls(ui, rect, camera, graph, settings, palette);
@@ -956,90 +950,6 @@ fn draw_pill(
     painter.rect_filled(r, CornerRadius::same(9), bg);
     painter.text(r.center(), Align2::CENTER_CENTER, text, font, Color32::WHITE);
     r.min.x - 6.0 * zoom
-}
-
-fn draw_overlay_bar(
-    ui: &mut Ui,
-    rect: Rect,
-    overlays: &mut GraphOverlayState,
-    camera: &mut CanvasCamera,
-    _settings: &AppSettings,
-    palette: &ThemePalette,
-    action: &mut Option<CanvasAction>,
-) {
-    egui::Area::new(egui::Id::new("canvas_overlay_bar"))
-        .fixed_pos(rect.min + Vec2::new(14.0, 10.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(palette.panel_bg)
-                .stroke(Stroke::new(1.0_f32, palette.border))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        // Row 1: Human-Readable Visualization Mode Switcher
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                egui::RichText::new("View:")
-                                    .small()
-                                    .strong()
-                                    .color(palette.text_muted),
-                            );
-                            for &mode in GraphViewMode::all() {
-                                let active = overlays.view_mode == mode;
-                                if ui
-                                    .selectable_label(active, mode.label())
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                    && !active
-                                {
-                                    overlays.view_mode = mode;
-                                    camera.pan = Vec2::new(18.0, 20.0);
-                                    camera.zoom = 0.92;
-                                    camera.target_pan = None;
-                                    camera.target_zoom = None;
-                                }
-                            }
-                            ui.separator();
-                            if ui
-                                .button("Export ↗")
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                *action = Some(CanvasAction::OpenExportModal);
-                            }
-                        });
-
-                        // Row 2: Architecture Overlays (only shown in Architecture mode)
-                        if overlays.view_mode == GraphViewMode::Architecture {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Overlays:")
-                                        .small()
-                                        .color(palette.text_muted),
-                                );
-                                ui.toggle_value(&mut overlays.git_heatmap_active, "Git Heatmap");
-                                ui.toggle_value(&mut overlays.audit_unsafe, "unsafe");
-                                ui.toggle_value(&mut overlays.audit_complexity, "Complexity");
-                                ui.toggle_value(&mut overlays.audit_cycles, "Cycles");
-                                ui.toggle_value(&mut overlays.audit_orphans, "Unused");
-                                if overlays.blast_radius_active
-                                    && ui
-                                        .button(
-                                            egui::RichText::new("Reset Focus ×")
-                                                .color(palette.accent),
-                                        )
-                                        .clicked()
-                                {
-                                    overlays.blast_radius_active = false;
-                                    overlays.blast_radius = None;
-                                }
-                            });
-                        }
-                    });
-                });
-        });
 }
 
 fn draw_minimap(

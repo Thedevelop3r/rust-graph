@@ -837,10 +837,7 @@ fn show_treemap_view(
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {
     let painter = ui.painter_at(rect);
-    let inner = Rect::from_min_max(
-        Pos2::new(rect.min.x + 16.0, rect.min.y + 62.0),
-        Pos2::new(rect.max.x - 16.0, rect.max.y - 16.0),
-    );
+    let inner = rect.shrink(12.0);
     if inner.width() < 60.0 || inner.height() < 60.0 {
         return None;
     }
@@ -973,30 +970,6 @@ fn show_treemap_view(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         response.clone().on_hover_text(tip);
     }
-
-    // Floating Treemap Color-By pill in bottom-left
-    egui::Area::new(egui::Id::new("treemap_color_picker"))
-        .fixed_pos(Pos2::new(rect.min.x + 16.0, rect.max.y - 44.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(palette.panel_bg)
-                .stroke(Stroke::new(1.0_f32, palette.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Color by:").small().color(palette.text_muted));
-                        for mode in [
-                            TreemapColorBy::Complexity,
-                            TreemapColorBy::Unsafe,
-                            TreemapColorBy::GitStatus,
-                            TreemapColorBy::Crate,
-                        ] {
-                            ui.selectable_value(&mut state.treemap_color_by, mode, mode.label());
-                        }
-                    });
-                });
-        });
 
     action
 }
@@ -1490,8 +1463,8 @@ fn show_radial_chord_view(
         }
     }
 
-    let center = Pos2::new(rect.center().x, rect.center().y + 24.0);
-    let radius = (rect.width().min(rect.height()) * 0.36).clamp(110.0, 320.0);
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.38).clamp(110.0, 340.0);
 
     let ring_pts: Vec<Pos2> = (0..count)
         .map(|i| {

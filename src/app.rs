@@ -33,6 +33,7 @@ use crate::ui::git_history_view::{
 use crate::ui::graph_canvas::{
     CanvasAction, CanvasCamera, GraphOverlayState, NodeContextMenu, show_graph_canvas,
 };
+use crate::ui::graph_views::{GraphViewMode, TreemapColorBy};
 use crate::ui::modals::{
     CommandPaletteState, DiagDrawerAction, ExportModalAction, PaletteAction, SettingsModalAction,
     SettingsModalState, show_command_palette, show_diagnostics_drawer, show_export_modal,
@@ -846,6 +847,210 @@ impl RustGraphApp {
         }
     }
 
+    fn show_graph_tool_rail(&mut self, ctx: &egui::Context) {
+        if self.active_tab != MainTab::Graph {
+            return;
+        }
+        egui::SidePanel::left("graph_tool_rail")
+            .resizable(false)
+            .exact_width(152.0)
+            .frame(
+                Frame::new()
+                    .fill(self.palette.panel_bg)
+                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    section_kicker(ui, "GRAPH VIEWS", &self.palette);
+                    ui.add_space(6.0);
+
+                    for &mode in GraphViewMode::all() {
+                        let active = self.overlays.view_mode == mode;
+                        let btn = egui::Button::new(
+                            RichText::new(mode.label())
+                                .size(12.5)
+                                .strong()
+                                .color(if active {
+                                    self.palette.accent
+                                } else {
+                                    self.palette.text_secondary
+                                }),
+                        )
+                        .fill(if active {
+                            self.palette.accent_soft
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, self.palette.accent)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .min_size(egui::vec2(ui.available_width(), 28.0));
+
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                            && !active
+                        {
+                            self.overlays.view_mode = mode;
+                            self.camera.pan = egui::vec2(18.0, 20.0);
+                            self.camera.zoom = 0.92;
+                            self.camera.target_pan = None;
+                            self.camera.target_zoom = None;
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // Contextual options for the active Graph View Mode
+                    match self.overlays.view_mode {
+                        GraphViewMode::Architecture => {
+                            section_kicker(ui, "OVERLAYS", &self.palette);
+                            ui.add_space(6.0);
+                            ui.checkbox(&mut self.overlays.git_heatmap_active, "Git Heatmap");
+                            ui.checkbox(&mut self.overlays.audit_unsafe, "unsafe");
+                            ui.checkbox(&mut self.overlays.audit_complexity, "Complexity");
+                            ui.checkbox(&mut self.overlays.audit_cycles, "Cycles");
+                            ui.checkbox(&mut self.overlays.audit_orphans, "Unused");
+                            if self.overlays.blast_radius_active {
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Reset Focus ×")
+                                                .color(self.palette.accent),
+                                        )
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.overlays.blast_radius_active = false;
+                                    self.overlays.blast_radius = None;
+                                }
+                            }
+                        }
+                        GraphViewMode::Treemap => {
+                            section_kicker(ui, "TREEMAP COLOR", &self.palette);
+                            ui.add_space(6.0);
+                            for mode in [
+                                TreemapColorBy::Complexity,
+                                TreemapColorBy::Unsafe,
+                                TreemapColorBy::GitStatus,
+                                TreemapColorBy::Crate,
+                            ] {
+                                let active = self.overlays.alt_views.treemap_color_by == mode;
+                                let btn = egui::Button::new(
+                                    RichText::new(mode.label()).size(12.0).color(if active {
+                                        self.palette.accent
+                                    } else {
+                                        self.palette.text_secondary
+                                    }),
+                                )
+                                .fill(if active {
+                                    self.palette.accent_soft
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                })
+                                .stroke(if active {
+                                    Stroke::new(1.0_f32, self.palette.accent)
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .min_size(egui::vec2(ui.available_width(), 25.0));
+                                if ui
+                                    .add(btn)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.overlays.alt_views.treemap_color_by = mode;
+                                }
+                            }
+                        }
+                        GraphViewMode::Containers => {
+                            section_kicker(ui, "CONTAINERS", &self.palette);
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new("Expand All")
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                                && let Some(g) = &self.graph
+                            {
+                                for n in &g.nodes {
+                                    self.overlays
+                                        .alt_views
+                                        .expanded_crates
+                                        .insert(n.crate_name.clone());
+                                }
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new("Collapse All")
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.overlays.alt_views.expanded_crates.clear();
+                            }
+                        }
+                        GraphViewMode::ExecutionStory => {
+                            section_kicker(ui, "CALL STORY", &self.palette);
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new("Reset to Entry")
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.overlays.alt_views.story_root_node = None;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Double-click any node to re-root the story.")
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            );
+                        }
+                        _ => {
+                            section_kicker(ui, "TIPS", &self.palette);
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Click to inspect. Double-click to open file.")
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            );
+                        }
+                    }
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Export ↗").strong())
+                                .min_size(egui::vec2(ui.available_width(), 28.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.export_options.use_dark_theme = self.palette.is_dark;
+                        self.export_modal_open = true;
+                    }
+                });
+            });
+    }
+
     fn show_right_inspector(&mut self, ctx: &egui::Context) {
         if self.active_tab != MainTab::Graph {
             return;
@@ -1348,6 +1553,7 @@ impl eframe::App for RustGraphApp {
             if self.active_tab != MainTab::Crates {
                 self.show_left_sidebar(ctx);
             }
+            self.show_graph_tool_rail(ctx);
             self.show_right_inspector(ctx);
         }
 
@@ -1477,10 +1683,6 @@ impl eframe::App for RustGraphApp {
                                     self.settings_modal.open = true;
                                     self.settings_modal.tab =
                                         crate::ui::modals::SettingsTab::ExternalIdes;
-                                }
-                                CanvasAction::OpenExportModal => {
-                                    self.export_options.use_dark_theme = self.palette.is_dark;
-                                    self.export_modal_open = true;
                                 }
                             }
                         }
