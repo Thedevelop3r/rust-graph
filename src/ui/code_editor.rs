@@ -630,12 +630,28 @@ pub fn show_code_editor(
 
                 scroll.show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // Tinted line number gutter with active highlighted line accent
+                        let code_size = settings.code_font_size;
+                        let pal = *palette;
+                        let hl_line = ui_state.highlighted_line;
+                        let hl_sym = ui_state.highlighted_symbol.clone();
+                        let word_wrap = settings.word_wrap;
+
+                        let edit_w = if settings.show_inline_blame && !tab.blame.is_empty() {
+                            (editor_w - 280.0).max(260.0)
+                        } else {
+                            (editor_w - 72.0).max(260.0)
+                        };
+
+                        // Tinted line number gutter — stays 1:1 with code lines at ALL zoom levels,
+                        // including soft-wrapped lines when Word Wrap is enabled.
                         if settings.show_line_numbers {
-                            let line_count = tab.content.split('\n').count().max(1);
+                            let lines: Vec<&str> = tab.content.split('\n').collect();
+                            let line_count = lines.len().max(1);
                             let mut gutter_job = egui::text::LayoutJob::default();
-                            let g_font = FontId::new(settings.code_font_size, FontFamily::Monospace);
-                            for n in 1..=line_count {
+                            let g_font = FontId::new(code_size, FontFamily::Monospace);
+
+                            for (idx, line_str) in lines.iter().enumerate() {
+                                let n = idx + 1;
                                 let is_hl = ui_state.highlighted_line == Some(n);
                                 let col = if is_hl {
                                     palette.accent
@@ -646,10 +662,37 @@ pub fn show_code_editor(
                                 if is_hl {
                                     fmt.background = palette.accent_soft;
                                 }
-                                if n < line_count {
-                                    gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
+
+                                // If word wrap is enabled, count how many visual rows this logical line spans
+                                let visual_rows = if word_wrap && !line_str.is_empty() {
+                                    let mut measure = egui::text::LayoutJob::single_section(
+                                        (*line_str).to_owned(),
+                                        egui::TextFormat::simple(g_font.clone(), col),
+                                    );
+                                    measure.wrap.max_width = edit_w;
+                                    ui.fonts(|f| f.layout_job(measure).rows.len().max(1))
                                 } else {
-                                    gutter_job.append(&format!("{n:>4} "), 0.0, fmt);
+                                    1
+                                };
+
+                                let is_last_logical = n == line_count;
+                                if visual_rows == 1 {
+                                    if is_last_logical {
+                                        gutter_job.append(&format!("{n:>4} "), 0.0, fmt);
+                                    } else {
+                                        gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
+                                    }
+                                } else {
+                                    gutter_job.append(&format!("{n:>4} \n"), 0.0, fmt);
+                                    let blank_fmt =
+                                        egui::TextFormat::simple(g_font.clone(), palette.text_muted);
+                                    for r in 1..visual_rows {
+                                        if is_last_logical && r + 1 == visual_rows {
+                                            gutter_job.append("     ", 0.0, blank_fmt.clone());
+                                        } else {
+                                            gutter_job.append("     \n", 0.0, blank_fmt.clone());
+                                        }
+                                    }
                                 }
                             }
                             Frame::new()
@@ -661,11 +704,8 @@ pub fn show_code_editor(
                             ui.separator();
                         }
 
-                        // Syntax-highlighted TextEdit with exact clicked line & symbol highlight
-                        let code_size = settings.code_font_size;
-                        let pal = *palette;
-                        let hl_line = ui_state.highlighted_line;
-                        let hl_sym = ui_state.highlighted_symbol.clone();
+                        // Syntax-highlighted TextEdit: NEVER soft-wrap when `word_wrap` is false,
+                        // preventing zoom-induced line-number drift at any font size (8pt–32pt).
                         let mut layouter = move |ui: &Ui, text: &str, wrap_width: f32| {
                             let mut job = highlight_rust_code_with_highlight(
                                 text,
@@ -674,27 +714,23 @@ pub fn show_code_editor(
                                 hl_line,
                                 hl_sym.as_deref(),
                             );
-                            if wrap_width.is_finite() {
-                                job.wrap.max_width = wrap_width;
-                            }
+                            job.wrap.max_width = if word_wrap && wrap_width.is_finite() {
+                                wrap_width
+                            } else {
+                                f32::INFINITY
+                            };
                             ui.fonts(|f| f.layout_job(job))
-                        };
-
-                        let edit_w = if settings.show_inline_blame && !tab.blame.is_empty() {
-                            (editor_w - 280.0).max(260.0)
-                        } else {
-                            (editor_w - 64.0).max(260.0)
                         };
 
                         let mut edit = egui::TextEdit::multiline(&mut tab.content)
                             .code_editor()
                             .interactive(!ui_state.read_only)
-                            .desired_width(edit_w)
+                            .desired_width(if word_wrap { edit_w } else { f32::INFINITY })
                             .desired_rows(32)
                             .frame(false)
                             .layouter(&mut layouter);
-                        if !settings.word_wrap {
-                            edit = edit.desired_width(f32::INFINITY);
+                        if word_wrap {
+                            edit = edit.desired_width(edit_w);
                         }
                         ui.add(edit);
 
