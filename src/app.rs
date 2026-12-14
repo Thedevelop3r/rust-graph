@@ -67,6 +67,44 @@ impl MainTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SidebarFilterMode {
+    #[default]
+    All,
+    Modified,
+    Entries,
+    Unsafe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SidebarSortMode {
+    #[default]
+    Name,
+    Loc,
+    Complexity,
+    Symbols,
+}
+
+impl SidebarSortMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "A-Z",
+            Self::Loc => "LOC",
+            Self::Complexity => "Complx",
+            Self::Symbols => "Syms",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Loc,
+            Self::Loc => Self::Complexity,
+            Self::Complexity => Self::Symbols,
+            Self::Symbols => Self::Name,
+        }
+    }
+}
+
 struct ParseJobResult {
     graph: ProjectGraph,
     audit: GraphAudit,
@@ -86,6 +124,16 @@ pub struct RustGraphApp {
     graph: Option<Arc<ProjectGraph>>,
     cached_sidebar_folders: Vec<(String, Vec<usize>)>,
     cached_sidebar_filter: String,
+    cached_sidebar_filter_mode: SidebarFilterMode,
+    cached_sidebar_sort_mode: SidebarSortMode,
+    cached_sidebar_group_by_crate: bool,
+    sidebar_filter_mode: SidebarFilterMode,
+    sidebar_sort_mode: SidebarSortMode,
+    sidebar_group_by_crate: bool,
+    sidebar_pinned_files: Vec<String>,
+    sidebar_force_open: Option<bool>,
+    sidebar_reveal_node: Option<usize>,
+    sidebar_reveal_dir: Option<String>,
     workspace_state: WorkspaceState,
     new_bookmark_name: String,
     audit: GraphAudit,
@@ -162,6 +210,16 @@ impl RustGraphApp {
             graph: None,
             cached_sidebar_folders: Vec::new(),
             cached_sidebar_filter: String::new(),
+            cached_sidebar_filter_mode: SidebarFilterMode::All,
+            cached_sidebar_sort_mode: SidebarSortMode::Name,
+            cached_sidebar_group_by_crate: false,
+            sidebar_filter_mode: SidebarFilterMode::All,
+            sidebar_sort_mode: SidebarSortMode::Name,
+            sidebar_group_by_crate: false,
+            sidebar_pinned_files: Vec::new(),
+            sidebar_force_open: None,
+            sidebar_reveal_node: None,
+            sidebar_reveal_dir: None,
             workspace_state: WorkspaceState::default(),
             new_bookmark_name: String::new(),
             audit: GraphAudit::default(),
@@ -761,6 +819,9 @@ impl RustGraphApp {
     fn rebuild_sidebar_cache(&mut self) {
         self.cached_sidebar_folders.clear();
         self.cached_sidebar_filter = self.sidebar_filter.clone();
+        self.cached_sidebar_filter_mode = self.sidebar_filter_mode;
+        self.cached_sidebar_sort_mode = self.sidebar_sort_mode;
+        self.cached_sidebar_group_by_crate = self.sidebar_group_by_crate;
         let Some(graph) = &self.graph else {
             return;
         };
@@ -768,15 +829,56 @@ impl RustGraphApp {
         let mut grouped: std::collections::BTreeMap<String, Vec<usize>> =
             std::collections::BTreeMap::new();
         for node in &graph.nodes {
-            if !filter.is_empty() && !node.rel_path.to_lowercase().contains(&filter) {
+            if !filter.is_empty()
+                && !node.rel_path.to_lowercase().contains(&filter)
+                && !node.crate_name.to_lowercase().contains(&filter)
+            {
                 continue;
             }
-            let dir = node
-                .rel_path
-                .rsplit_once('/')
-                .map(|(d, _)| d.to_owned())
-                .unwrap_or_else(|| ".".to_owned());
-            grouped.entry(dir).or_default().push(node.id);
+            match self.sidebar_filter_mode {
+                SidebarFilterMode::All => {}
+                SidebarFilterMode::Modified => {
+                    let is_mod = self
+                        .git_heatmap
+                        .get(&node.rel_path)
+                        .is_some_and(|s| s.status != crate::git::GitFileStatus::Unchanged);
+                    if !is_mod {
+                        continue;
+                    }
+                }
+                SidebarFilterMode::Entries => {
+                    if node.kind != crate::graph::NodeKind::Entry {
+                        continue;
+                    }
+                }
+                SidebarFilterMode::Unsafe => {
+                    if node.unsafe_count == 0 {
+                        continue;
+                    }
+                }
+            }
+            let group_key = if self.sidebar_group_by_crate {
+                format!("crate::{}", node.crate_name)
+            } else {
+                node.rel_path
+                    .rsplit_once('/')
+                    .map(|(d, _)| d.to_owned())
+                    .unwrap_or_else(|| ".".to_owned())
+            };
+            grouped.entry(group_key).or_default().push(node.id);
+        }
+        let sort_mode = self.sidebar_sort_mode;
+        for ids in grouped.values_mut() {
+            ids.sort_by(|&a, &b| {
+                let na = &graph.nodes[a];
+                let nb = &graph.nodes[b];
+                match sort_mode {
+                    SidebarSortMode::Name => na.rel_path.cmp(&nb.rel_path),
+                    SidebarSortMode::Loc => nb.loc.cmp(&na.loc).then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                    SidebarSortMode::Complexity => nb.complexity.cmp(&na.complexity).then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                    SidebarSortMode::Symbols => nb.symbols.len().cmp(&na.symbols.len()).then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                }
+            });
         }
         self.cached_sidebar_folders = grouped.into_iter().collect();
     }
@@ -785,7 +887,11 @@ impl RustGraphApp {
         let Some(graph) = self.graph.as_ref().map(Arc::clone) else {
             return;
         };
-        if self.sidebar_filter != self.cached_sidebar_filter {
+        if self.sidebar_filter != self.cached_sidebar_filter
+            || self.sidebar_filter_mode != self.cached_sidebar_filter_mode
+            || self.sidebar_sort_mode != self.cached_sidebar_sort_mode
+            || self.sidebar_group_by_crate != self.cached_sidebar_group_by_crate
+        {
             self.rebuild_sidebar_cache();
         }
         let mut open_editor_path: Option<PathBuf> = None;
@@ -793,40 +899,268 @@ impl RustGraphApp {
         let mut open_git_rel: Option<String> = None;
         let mut select_node_id: Option<usize> = None;
         let mut isolate_one_layer_id: Option<usize> = None;
+        let mut blast_radius_id: Option<usize> = None;
+        let mut open_dossier_id: Option<usize> = None;
+        let mut copy_rel_path: Option<String> = None;
+        let mut reveal_disk_path: Option<PathBuf> = None;
+        let mut toggle_pin_rel: Option<String> = None;
+
+        // Precompute diagnostic severity per rel_path for instant row badges
+        let mut diag_status: HashMap<&str, bool> = HashMap::new(); // true = error, false = warning
+        for d in &self.cargo_result.diagnostics {
+            if let Some(rel) = d.file_rel.as_deref() {
+                let is_err = d.level == crate::cargo_diag::DiagLevel::Error;
+                diag_status
+                    .entry(rel)
+                    .and_modify(|e| *e = *e || is_err)
+                    .or_insert(is_err);
+            }
+        }
+        let modified_count = self
+            .git_heatmap
+            .values()
+            .filter(|s| s.status != crate::git::GitFileStatus::Unchanged)
+            .count();
+        let total_loc: usize = graph.nodes.iter().map(|n| n.loc).sum();
+
+        let force_open_this_frame = self.sidebar_force_open.take();
+        let reveal_node_this_frame = self.sidebar_reveal_node.take();
+        let reveal_dir_this_frame = self.sidebar_reveal_dir.take();
 
         egui::SidePanel::left("project_explorer")
             .resizable(true)
-            .default_width(self.settings.sidebar_width)
-            .min_width(180.0)
-            .max_width(360.0)
+            .default_width(self.settings.sidebar_width.max(248.0))
+            .min_width(210.0)
+            .max_width(400.0)
+            .frame(
+                Frame::new()
+                    .fill(self.palette.panel_bg)
+                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                    .inner_margin(egui::Margin::symmetric(10, 10)),
+            )
             .show(ctx, |ui| {
                 // Strictly bound content width so long paths in mega-repos (like rustc)
                 // can NEVER blow out the sidebar width or create a black gap.
                 let panel_w = ui.available_width();
                 ui.set_max_width(panel_w);
 
-                ui.label(
-                    RichText::new("PROJECT EXPLORER")
-                        .size(11.0)
-                        .strong()
-                        .color(self.palette.text_muted),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} crates • {} files",
-                        graph.workspace_crate_count().max(1),
-                        graph.nodes.len()
-                    ))
-                    .small()
-                    .color(self.palette.text_secondary),
-                );
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.sidebar_filter)
-                        .hint_text("Filter files...")
-                        .desired_width(panel_w - 4.0),
-                );
+                // 1. Workspace Hero Summary Card
+                Frame::new()
+                    .fill(self.palette.elevated_bg)
+                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("PROJECT EXPLORER")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(self.palette.accent),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(br) = &self.git_branch {
+                                    badge_pill(
+                                        ui,
+                                        br,
+                                        self.palette.crate_color,
+                                        self.palette.panel_bg,
+                                        Some(self.palette.border),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(&graph.name)
+                                .size(14.5)
+                                .strong()
+                                .color(self.palette.text_primary),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let loc_lbl = if total_loc >= 1000 {
+                                format!("{:.1}k LOC", total_loc as f32 / 1000.0)
+                            } else {
+                                format!("{total_loc} LOC")
+                            };
+                            badge_pill(
+                                ui,
+                                &format!("{} crates", graph.workspace_crate_count().max(1)),
+                                self.palette.text_secondary,
+                                self.palette.panel_bg,
+                                Some(self.palette.border),
+                            );
+                            badge_pill(
+                                ui,
+                                &format!("{} files", graph.nodes.len()),
+                                self.palette.text_secondary,
+                                self.palette.panel_bg,
+                                Some(self.palette.border),
+                            );
+                            badge_pill(
+                                ui,
+                                &loc_lbl,
+                                self.palette.fn_color,
+                                self.palette.panel_bg,
+                                Some(self.palette.border),
+                            );
+                        });
+                    });
+
+                ui.add_space(8.0);
+
+                // 2. Action Toolbar: Expand All, Collapse All, Reveal Active, Group By, Sort
+                Frame::new()
+                    .fill(self.palette.canvas_bg)
+                    .stroke(Stroke::new(1.0_f32, self.palette.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("⊞")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Expand All Folders")
+                                .clicked()
+                            {
+                                self.sidebar_force_open = Some(true);
+                            }
+                            if ui
+                                .small_button("⊟")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Collapse All Folders")
+                                .clicked()
+                            {
+                                self.sidebar_force_open = Some(false);
+                            }
+                            if ui
+                                .small_button("◎")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Reveal Active / Selected File")
+                                .clicked()
+                            {
+                                let active_nid = if self.active_tab == MainTab::Code {
+                                    self.editor_tabs
+                                        .get(self.active_editor_idx)
+                                        .and_then(|t| graph.path_to_node.get(&t.path).copied())
+                                        .or(self.selected_node)
+                                } else {
+                                    self.selected_node
+                                };
+                                if let Some(nid) = active_nid
+                                    && let Some(n) = graph.node_by_id(nid)
+                                {
+                                    let grp = if self.sidebar_group_by_crate {
+                                        format!("crate::{}", n.crate_name)
+                                    } else {
+                                        n.rel_path
+                                            .rsplit_once('/')
+                                            .map(|(d, _)| d.to_owned())
+                                            .unwrap_or_else(|| ".".to_owned())
+                                    };
+                                    self.sidebar_filter.clear();
+                                    self.sidebar_filter_mode = SidebarFilterMode::All;
+                                    self.sidebar_reveal_node = Some(nid);
+                                    self.sidebar_reveal_dir = Some(grp);
+                                }
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .small_button(format!("⇅ {}", self.sidebar_sort_mode.label()))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Sort files: Name / LOC / Complexity / Symbols")
+                                    .clicked()
+                                {
+                                    self.sidebar_sort_mode = self.sidebar_sort_mode.next();
+                                }
+                                let grp_lbl = if self.sidebar_group_by_crate {
+                                    "Crates"
+                                } else {
+                                    "Folders"
+                                };
+                                if ui
+                                    .small_button(grp_lbl)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Toggle grouping between Folders and Crates")
+                                    .clicked()
+                                {
+                                    self.sidebar_group_by_crate = !self.sidebar_group_by_crate;
+                                }
+                            });
+                        });
+                    });
+
                 ui.add_space(6.0);
+
+                // 3. Search input with inline clear button
+                ui.horizontal(|ui| {
+                    let clear_w = if self.sidebar_filter.is_empty() { 0.0 } else { 24.0 };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sidebar_filter)
+                            .hint_text("Search files or crates...")
+                            .desired_width((panel_w - clear_w - 6.0).max(80.0)),
+                    );
+                    if !self.sidebar_filter.is_empty()
+                        && ui
+                            .small_button("×")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Clear search")
+                            .clicked()
+                    {
+                        self.sidebar_filter.clear();
+                    }
+                });
+                ui.add_space(5.0);
+
+                // 4. Quick Filter Chips
+                let git_chip_lbl = if modified_count > 0 {
+                    format!("Git {modified_count}")
+                } else {
+                    "Git".to_owned()
+                };
+                ui.horizontal(|ui| {
+                    for (mode, lbl, tip) in [
+                        (SidebarFilterMode::All, "All".to_owned(), "Show all files"),
+                        (SidebarFilterMode::Modified, git_chip_lbl, "Only Git-modified files"),
+                        (SidebarFilterMode::Entries, "★ Entry".to_owned(), "Only crate entry points (main.rs / lib.rs)"),
+                        (SidebarFilterMode::Unsafe, "! Unsafe".to_owned(), "Only files with unsafe blocks"),
+                    ] {
+                        let active = self.sidebar_filter_mode == mode;
+                        let btn = egui::Button::new(
+                            RichText::new(lbl).size(10.5).strong().color(if active {
+                                self.palette.accent
+                            } else {
+                                self.palette.text_secondary
+                            }),
+                        )
+                        .fill(if active {
+                            self.palette.accent_soft
+                        } else {
+                            self.palette.elevated_bg
+                        })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, self.palette.accent)
+                        } else {
+                            Stroke::new(0.6_f32, self.palette.border)
+                        })
+                        .corner_radius(CornerRadius::same(10));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.sidebar_filter_mode = mode;
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
 
                 let is_mega_repo = graph.nodes.len() > 300;
                 let max_folders = if self.sidebar_filter.is_empty() && is_mega_repo {
@@ -840,17 +1174,105 @@ impl RustGraphApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_max_width(panel_w - 8.0);
+
+                        // 5. Pinned / Favorite Files Shelf
+                        if !self.sidebar_pinned_files.is_empty() {
+                            Frame::new()
+                                .fill(self.palette.elevated_bg)
+                                .stroke(Stroke::new(0.8_f32, self.palette.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(6, 5))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new("★ PINNED FILES")
+                                            .size(9.5)
+                                            .strong()
+                                            .color(self.palette.warning),
+                                    );
+                                    for pinned_rel in self.sidebar_pinned_files.clone() {
+                                        if let Some(&nid) = graph.rel_to_node.get(&pinned_rel)
+                                            && let Some(node) = graph.node_by_id(nid)
+                                        {
+                                            let short = node
+                                                .rel_path
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(&node.rel_path);
+                                            ui.horizontal(|ui| {
+                                                let r = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(format!("★ {short}"))
+                                                                .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                                                                .color(self.palette.text_primary),
+                                                        )
+                                                        .fill(if self.selected_node == Some(nid) {
+                                                            self.palette.accent_soft
+                                                        } else {
+                                                            egui::Color32::TRANSPARENT
+                                                        })
+                                                        .stroke(Stroke::NONE)
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(&node.rel_path);
+                                                if r.clicked() {
+                                                    select_node_id = Some(nid);
+                                                }
+                                                if r.double_clicked() {
+                                                    open_editor_path = Some(node.file_path.clone());
+                                                }
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    if ui
+                                                        .small_button("×")
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .on_hover_text("Unpin file")
+                                                        .clicked()
+                                                    {
+                                                        toggle_pin_rel = Some(pinned_rel);
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                        }
+
+                        if self.cached_sidebar_folders.is_empty() {
+                            ui.add_space(16.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("No matching files")
+                                        .strong()
+                                        .color(self.palette.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new("Try clearing the search or filter chips.")
+                                        .small()
+                                        .color(self.palette.text_muted),
+                                );
+                            });
+                        }
+
+                        // 6. Styled Folder / Crate Tree
                         for (folder_idx, (dir, node_ids)) in self
                             .cached_sidebar_folders
                             .iter()
                             .take(max_folders)
                             .enumerate()
                         {
-                            let short_dir = if dir.chars().count() > 28 {
+                            let folder_loc: usize = node_ids
+                                .iter()
+                                .filter_map(|&id| graph.node_by_id(id))
+                                .map(|n| n.loc)
+                                .sum();
+                            let short_dir = if dir.chars().count() > 24 {
                                 let tail: String = dir
                                     .chars()
                                     .rev()
-                                    .take(25)
+                                    .take(21)
                                     .collect::<String>()
                                     .chars()
                                     .rev()
@@ -861,56 +1283,152 @@ impl RustGraphApp {
                             };
                             let default_open =
                                 !is_mega_repo || !self.sidebar_filter.is_empty() || folder_idx < 3;
-                            egui::CollapsingHeader::new(
-                                RichText::new(format!("{short_dir}/ ({})", node_ids.len()))
+                            let open_override = if reveal_dir_this_frame.as_deref() == Some(dir.as_str()) {
+                                Some(true)
+                            } else {
+                                force_open_this_frame
+                            };
+                            let header_label = if self.sidebar_group_by_crate {
+                                format!("{short_dir}  ({})", node_ids.len())
+                            } else {
+                                format!("{short_dir}/  ({})", node_ids.len())
+                            };
+                            let mut header = egui::CollapsingHeader::new(
+                                RichText::new(header_label)
                                     .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
-                                    .color(self.palette.text_secondary),
+                                    .strong()
+                                    .color(if self.sidebar_group_by_crate {
+                                        self.palette.entry_color
+                                    } else {
+                                        self.palette.text_secondary
+                                    }),
                             )
-                            .id_salt(dir)
-                            .default_open(default_open)
-                            .show(ui, |ui| {
+                            .id_salt((self.sidebar_group_by_crate, dir))
+                            .default_open(default_open);
+                            if let Some(open_val) = open_override {
+                                header = header.open(Some(open_val));
+                            }
+                            let hdr_res = header.show(ui, |ui| {
                                 for &nid in node_ids.iter().take(120) {
                                     let Some(node) = graph.node_by_id(nid) else {
                                         continue;
                                     };
                                     let selected = self.selected_node == Some(node.id);
+                                    let is_pinned = self
+                                        .sidebar_pinned_files
+                                        .iter()
+                                        .any(|p| p == &node.rel_path);
                                     let short = node
                                         .rel_path
                                         .rsplit('/')
                                         .next()
                                         .unwrap_or(&node.rel_path);
-                                    let label_text = if node.kind == crate::graph::NodeKind::Entry {
-                                        format!("★ {short} [ENTRY]")
+                                    let git_tag = self.git_heatmap.get(&node.rel_path).and_then(|s| match s.status {
+                                        crate::git::GitFileStatus::Modified => Some(("M", self.palette.warning)),
+                                        crate::git::GitFileStatus::Added => Some(("A", self.palette.success)),
+                                        crate::git::GitFileStatus::Removed => Some(("D", self.palette.error)),
+                                        crate::git::GitFileStatus::Unchanged => None,
+                                    });
+                                    let diag_err = diag_status.get(node.rel_path.as_str()).copied();
+
+                                    let icon = if node.kind == crate::graph::NodeKind::Entry {
+                                        "★"
+                                    } else if short == "mod.rs" {
+                                        "◈"
                                     } else {
-                                        short.to_owned()
+                                        "▪"
                                     };
-                                    let resp = ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(label_text)
-                                                    .font(egui::FontId::new(
-                                                        12.0,
-                                                        egui::FontFamily::Monospace,
-                                                    ))
-                                                    .color(
-                                                        if node.kind == crate::graph::NodeKind::Entry
-                                                        {
-                                                            self.palette.entry_color
-                                                        } else {
-                                                            self.palette.text_primary
-                                                        },
-                                                    ),
-                                            )
-                                            .fill(if selected {
-                                                self.palette.accent_soft
-                                            } else {
-                                                egui::Color32::TRANSPARENT
+                                    let text_col = if diag_err == Some(true) {
+                                        self.palette.error
+                                    } else if node.kind == crate::graph::NodeKind::Entry {
+                                        self.palette.entry_color
+                                    } else if let Some((_, gc)) = git_tag {
+                                        gc
+                                    } else {
+                                        self.palette.text_primary
+                                    };
+
+                                    let row_frame = Frame::new()
+                                        .fill(if selected {
+                                            self.palette.accent_soft
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        })
+                                        .stroke(if selected {
+                                            Stroke::new(0.8_f32, self.palette.accent)
+                                        } else {
+                                            Stroke::NONE
+                                        })
+                                        .corner_radius(CornerRadius::same(5))
+                                        .inner_margin(egui::Margin::symmetric(5, 2));
+
+                                    let resp = row_frame
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let btn = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(format!("{icon} {short}"))
+                                                                .font(egui::FontId::new(
+                                                                    11.5,
+                                                                    egui::FontFamily::Monospace,
+                                                                ))
+                                                                .color(text_col),
+                                                        )
+                                                        .fill(egui::Color32::TRANSPARENT)
+                                                        .stroke(Stroke::NONE)
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .on_hover_text(format!(
+                                                        "{}  (crate::{})\n{} LOC • {} symbols • complexity {}\n{} callers • {} dependencies",
+                                                        node.rel_path,
+                                                        node.crate_name,
+                                                        node.loc,
+                                                        node.symbols.len(),
+                                                        node.complexity,
+                                                        graph.incoming_edges(node.id).len(),
+                                                        graph.outgoing_edges(node.id).len(),
+                                                    ));
+                                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{}", node.loc))
+                                                            .font(egui::FontId::new(9.5, egui::FontFamily::Monospace))
+                                                            .color(self.palette.text_muted),
+                                                    );
+                                                    if let Some((g_ch, g_col)) = git_tag {
+                                                        ui.label(
+                                                            RichText::new(g_ch)
+                                                                .font(egui::FontId::new(9.5, egui::FontFamily::Monospace))
+                                                                .strong()
+                                                                .color(g_col),
+                                                        );
+                                                    }
+                                                    if node.unsafe_count > 0 {
+                                                        ui.label(
+                                                            RichText::new("!")
+                                                                .font(egui::FontId::new(10.0, egui::FontFamily::Monospace))
+                                                                .strong()
+                                                                .color(self.palette.error),
+                                                        );
+                                                    }
+                                                    if let Some(is_err) = diag_err {
+                                                        ui.label(
+                                                            RichText::new("●")
+                                                                .size(8.5)
+                                                                .color(if is_err { self.palette.error } else { self.palette.warning }),
+                                                        );
+                                                    }
+                                                });
+                                                btn
                                             })
-                                            .stroke(Stroke::NONE)
-                                            .truncate(),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(&node.rel_path);
+                                            .inner
+                                        })
+                                        .inner;
+
+                                    if reveal_node_this_frame == Some(node.id) {
+                                        resp.scroll_to_me(Some(Align::Center));
+                                    }
                                     if resp.clicked() {
                                         select_node_id = Some(node.id);
                                         if self.active_tab == MainTab::Code {
@@ -939,23 +1457,54 @@ impl RustGraphApp {
                                             open_editor_path = Some(node.file_path.clone());
                                             ui.close_menu();
                                         }
+                                        let pin_lbl = if is_pinned {
+                                            "Unpin File"
+                                        } else {
+                                            "Pin File to Top ★"
+                                        };
+                                        if ui.button(pin_lbl).clicked() {
+                                            toggle_pin_rel = Some(node.rel_path.clone());
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
                                         if ui.button("Go 1 Layer Deep (Incremental)").clicked() {
                                             isolate_one_layer_id = Some(node.id);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Focus Blast Radius").clicked() {
+                                            blast_radius_id = Some(node.id);
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("View Plain-English Dossier").clicked() {
+                                            open_dossier_id = Some(node.id);
                                             ui.close_menu();
                                         }
                                         if ui.button("View Git History").clicked() {
                                             open_git_rel = Some(node.rel_path.clone());
                                             ui.close_menu();
                                         }
+                                        ui.separator();
+                                        if ui.button("Copy Relative Path").clicked() {
+                                            copy_rel_path = Some(node.rel_path.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Reveal in Explorer").clicked() {
+                                            reveal_disk_path = Some(node.file_path.clone());
+                                            ui.close_menu();
+                                        }
                                     });
                                 }
                             });
+                            hdr_res.header_response.on_hover_text(format!(
+                                "{dir}\n{} files • {folder_loc} LOC",
+                                node_ids.len()
+                            ));
                         }
                         if total_folders > max_folders {
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "Showing {max_folders} of {total_folders} folders. Use Filter above to search."
+                                    "Showing {max_folders} of {total_folders} groups. Use search above."
                                 ))
                                 .small()
                                 .color(self.palette.text_muted),
@@ -964,6 +1513,13 @@ impl RustGraphApp {
                     });
             });
 
+        if let Some(rel) = toggle_pin_rel {
+            if let Some(pos) = self.sidebar_pinned_files.iter().position(|p| p == &rel) {
+                self.sidebar_pinned_files.remove(pos);
+            } else {
+                self.sidebar_pinned_files.push(rel);
+            }
+        }
         if let Some(nid) = select_node_id {
             self.selected_node = Some(nid);
             if let Some(n) = graph.node_by_id(nid) {
@@ -997,6 +1553,28 @@ impl RustGraphApp {
                     card_w,
                 );
             }
+        }
+        if let Some(nid) = blast_radius_id {
+            self.active_tab = MainTab::Graph;
+            self.overlays.view_mode = GraphViewMode::Architecture;
+            self.selected_node = Some(nid);
+            let blast = compute_blast_radius(&graph, nid, self.settings.blast_radius_hops);
+            self.overlays.blast_radius = Some(blast);
+            self.overlays.blast_radius_active = true;
+        }
+        if let Some(nid) = open_dossier_id {
+            self.active_tab = MainTab::Graph;
+            self.overlays.view_mode = GraphViewMode::Dossier;
+            self.selected_node = Some(nid);
+        }
+        if let Some(rel) = copy_rel_path {
+            ctx.copy_text(rel.clone());
+            self.show_toast(format!("Copied path: {rel}"));
+        }
+        if let Some(p) = reveal_disk_path
+            && let Err(e) = reveal_in_explorer(&p)
+        {
+            self.show_toast(format!("{e}"));
         }
     }
 
