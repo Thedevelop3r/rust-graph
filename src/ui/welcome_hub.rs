@@ -207,21 +207,18 @@ pub fn show_welcome_hub(
                                 ui.separator();
                                 ui.add_space(10.0);
 
-                                // Theme toggle
+                                // Theme selector
                                 ui.label(RichText::new("Appearance").strong());
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme")
-                                        .changed()
-                                    {
-                                        action = Some(HubAction::SettingsChanged);
-                                    }
-                                    if ui
-                                        .selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme")
-                                        .changed()
-                                    {
-                                        action = Some(HubAction::SettingsChanged);
+                                ui.horizontal_wrapped(|ui| {
+                                    for &mode in ThemeMode::builtin_modes() {
+                                        if ui
+                                            .selectable_value(&mut settings.theme_mode, mode, mode.label())
+                                            .changed()
+                                        {
+                                            settings.active_custom_theme = None;
+                                            action = Some(HubAction::SettingsChanged);
+                                        }
                                     }
                                 });
 

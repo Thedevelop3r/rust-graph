@@ -5,7 +5,7 @@ use crate::theme::fonts::apply_font_sizes;
 use crate::theme::palette::ThemePalette;
 
 pub fn apply_theme(ctx: &Context, settings: &AppSettings) -> ThemePalette {
-    let palette = ThemePalette::for_mode(settings.theme_mode);
+    let palette = ThemePalette::for_settings(settings);
     let egui_theme = if palette.is_dark {
         Theme::Dark
     } else {
@@ -65,9 +65,17 @@ pub fn apply_theme(ctx: &Context, settings: &AppSettings) -> ThemePalette {
     visuals.widgets.inactive.corner_radius = corner;
 
     visuals.widgets.hovered.bg_fill = if palette.is_dark {
-        egui::Color32::from_rgb(38, 46, 60)
+        egui::Color32::from_rgb(
+            palette.elevated_bg.r().saturating_add(14),
+            palette.elevated_bg.g().saturating_add(16),
+            palette.elevated_bg.b().saturating_add(20),
+        )
     } else {
-        egui::Color32::from_rgb(232, 238, 246)
+        egui::Color32::from_rgb(
+            palette.elevated_bg.r().saturating_sub(12),
+            palette.elevated_bg.g().saturating_sub(10),
+            palette.elevated_bg.b().saturating_sub(6),
+        )
     };
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.accent);

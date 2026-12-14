@@ -73,7 +73,8 @@ pub fn nav_tab_button(ui: &mut Ui, label: &str, active: bool, shortcut_hint: &st
         Stroke::new(1.0_f32, palette.accent)
     } else {
         Stroke::NONE
-    });
+    })
+    .min_size(Vec2::new(0.0, 26.0));
     ui.add(btn)
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(shortcut_hint)

@@ -270,6 +270,7 @@ pub struct SettingsModalState {
 
 pub enum SettingsModalAction {
     Confirmed { fonts_changed: bool },
+    OpenThemeBuilder,
 }
 
 pub fn show_settings_modal(
@@ -290,6 +291,7 @@ pub fn show_settings_modal(
     let mut fonts_dirty = state.fonts_dirty;
     let mut confirm_clicked = false;
     let mut cancel_clicked = false;
+    let mut open_theme_builder = false;
     let mut is_open = state.open;
 
     let win_w = (ctx.screen_rect().width() - 60.0).clamp(500.0, 660.0);
@@ -325,20 +327,56 @@ pub fn show_settings_modal(
                     match state.tab {
                 SettingsTab::Appearance => {
                     settings_card(ui, "THEME & COLOR SYSTEM", palette, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme")
-                                .changed()
-                            {
-                                dirty = true;
-                            }
-                            if ui
-                                .selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme")
-                                .changed()
-                            {
-                                dirty = true;
+                        ui.horizontal_wrapped(|ui| {
+                            for &mode in ThemeMode::builtin_modes() {
+                                if ui
+                                    .selectable_value(&mut settings.theme_mode, mode, mode.label())
+                                    .changed()
+                                {
+                                    settings.active_custom_theme = None;
+                                    dirty = true;
+                                }
                             }
                         });
+                        if !settings.custom_themes.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Custom Themes")
+                                    .small()
+                                    .color(palette.text_secondary),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                for ct in &settings.custom_themes {
+                                    let is_sel = settings.theme_mode == ThemeMode::Custom
+                                        && settings.active_custom_theme.as_deref()
+                                            == Some(ct.name.as_str());
+                                    if ui
+                                        .selectable_label(is_sel, format!("★ {}", ct.name))
+                                        .clicked()
+                                    {
+                                        settings.theme_mode = ThemeMode::Custom;
+                                        settings.active_custom_theme = Some(ct.name.clone());
+                                        dirty = true;
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("🎨 Open Theme Builder (Create / Import / Export JSON)...")
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .fill(palette.accent_soft)
+                                .stroke(Stroke::new(1.0_f32, palette.accent)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            open_theme_builder = true;
+                        }
                     });
                     ui.add_space(10.0);
 
@@ -734,6 +772,10 @@ pub fn show_settings_modal(
 
     state.dirty = dirty;
     state.fonts_dirty = fonts_dirty;
+
+    if open_theme_builder {
+        return Some(SettingsModalAction::OpenThemeBuilder);
+    }
 
     if confirm_clicked {
         if let Some(mut confirmed) = state.draft.take() {

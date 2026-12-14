@@ -47,6 +47,7 @@ use crate::ui::modals::{
     SettingsModalState, show_command_palette, show_diagnostics_drawer, show_export_modal,
     show_settings_modal,
 };
+use crate::ui::theme_builder::{ThemeBuilderAction, ThemeBuilderState, show_theme_builder};
 use crate::ui::welcome_hub::{HubAction, show_welcome_hub};
 use crate::watcher::ProjectWatcher;
 
@@ -187,6 +188,7 @@ pub struct RustGraphApp {
     // Modals & Drawers
     palette_state: CommandPaletteState,
     settings_modal: SettingsModalState,
+    theme_builder: ThemeBuilderState,
     git_ops_modal: GitOpsModalState,
     export_modal_open: bool,
     export_options: ExportOptions,
@@ -270,6 +272,7 @@ impl RustGraphApp {
             crates_state: CratesViewState::default(),
             palette_state: CommandPaletteState::default(),
             settings_modal: SettingsModalState::default(),
+            theme_builder: ThemeBuilderState::default(),
             git_ops_modal: GitOpsModalState::default(),
             export_modal_open: false,
             export_options: ExportOptions::default(),
@@ -820,7 +823,12 @@ impl RustGraphApp {
                     .inner_margin(egui::Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                // Uniform 26px control height so every button, nav tab, menu_button,
+                // and ComboBox on both left and right sides aligns to the exact same centerline.
+                ui.spacing_mut().interact_size.y = 26.0;
+                ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+                ui.horizontal_centered(|ui| {
+                    ui.set_height(28.0);
                     // Brand geometric node-graph icon + title
                     let (logo_rect, logo_resp) =
                         ui.allocate_exact_size(egui::vec2(24.0, 22.0), egui::Sense::click());
@@ -911,12 +919,30 @@ impl RustGraphApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Settings").clicked() {
+                        ui.spacing_mut().interact_size.y = 26.0;
+                        if ui
+                            .add(egui::Button::new("Settings").min_size(egui::vec2(0.0, 26.0)))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             self.settings_modal.open = true;
                         }
 
-                        let theme_label = if self.palette.is_dark { "Dark" } else { "Light" };
-                        if ui.button(theme_label).on_hover_text("Toggle Dark / Light Theme").clicked() {
+                        let theme_label = if self.settings.theme_mode == crate::config::ThemeMode::Custom {
+                            self.settings
+                                .active_custom_theme
+                                .as_deref()
+                                .unwrap_or("Custom")
+                                .to_owned()
+                        } else {
+                            self.settings.theme_mode.label().to_owned()
+                        };
+                        if ui
+                            .add(egui::Button::new(theme_label).min_size(egui::vec2(0.0, 26.0)))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Toggle Dark / Light variant of current theme")
+                            .clicked()
+                        {
                             self.settings.theme_mode.toggle();
                             self.palette = apply_theme(ctx, &self.settings);
                             let _ = self.settings.save();
@@ -928,8 +954,12 @@ impl RustGraphApp {
                                 .color(self.palette.accent),
                         )
                         .fill(self.palette.accent_soft)
-                        .stroke(Stroke::new(1.0_f32, self.palette.accent));
-                        if ui.add(add_btn).clicked()
+                        .stroke(Stroke::new(1.0_f32, self.palette.accent))
+                        .min_size(egui::vec2(0.0, 26.0));
+                        if ui
+                            .add(add_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
                             && let Some(dir) = rfd::FileDialog::new().pick_folder()
                         {
                             self.open_project(dir);
@@ -942,36 +972,79 @@ impl RustGraphApp {
                                     .color(self.palette.text_muted),
                             )
                             .fill(self.palette.canvas_bg)
-                            .stroke(Stroke::new(1.0_f32, self.palette.border));
-                            if ui.add(search_btn).clicked() {
+                            .stroke(Stroke::new(1.0_f32, self.palette.border))
+                            .min_size(egui::vec2(0.0, 26.0));
+                            if ui
+                                .add(search_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 self.palette_state.open = true;
                             }
 
                             ui.separator();
-                            ui.menu_button("Cargo ▼", |ui| {
-                                if ui.button("▶ cargo check").clicked() {
-                                    self.run_cargo(CargoRunKind::Check, None);
-                                    ui.close_menu();
-                                }
-                                if ui.button("▶ cargo clippy").clicked() {
-                                    self.run_cargo(CargoRunKind::Clippy, None);
-                                    ui.close_menu();
-                                }
-                                if ui.button("▶ cargo test").clicked() {
-                                    self.run_cargo(CargoRunKind::Test, None);
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
-                            });
 
-                            // Layout selector when on Graph tab
+                            // Consistent-height Cargo popup button aligned with all toolbar buttons
+                            let cargo_btn = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Cargo ▾")
+                                            .size(12.0)
+                                            .color(self.palette.text_primary),
+                                    )
+                                    .min_size(egui::vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let cargo_popup_id = ui.make_persistent_id("top_cargo_popup");
+                            if cargo_btn.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(cargo_popup_id));
+                            }
+                            egui::popup_below_widget(
+                                ui,
+                                cargo_popup_id,
+                                &cargo_btn,
+                                egui::PopupCloseBehavior::CloseOnClick,
+                                |ui| {
+                                    ui.set_min_width(175.0);
+                                    if ui.button("▶ cargo check").clicked() {
+                                        self.run_cargo(CargoRunKind::Check, None);
+                                    }
+                                    if ui.button("▶ cargo clippy").clicked() {
+                                        self.run_cargo(CargoRunKind::Clippy, None);
+                                    }
+                                    if ui.button("▶ cargo test").clicked() {
+                                        self.run_cargo(CargoRunKind::Test, None);
+                                    }
+                                    ui.separator();
+                                    ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
+                                },
+                            );
+
+                            // Layout selector when on Graph tab (consistent 26px height!)
                             if self.active_tab == MainTab::Graph {
                                 let cur_layout = self.settings.default_layout;
-                                egui::ComboBox::from_id_salt("top_layout_combo")
-                                    .selected_text(cur_layout.label())
-                                    .width(125.0)
-                                    .show_ui(ui, |ui| {
+                                let layout_btn = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("{} ▾", cur_layout.label()))
+                                                .size(12.0)
+                                                .color(self.palette.text_primary),
+                                        )
+                                        .min_size(egui::vec2(124.0, 26.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Switch Graph Layout Algorithm");
+                                let layout_popup_id = ui.make_persistent_id("top_layout_popup");
+                                if layout_btn.clicked() {
+                                    ui.memory_mut(|m| m.toggle_popup(layout_popup_id));
+                                }
+                                egui::popup_below_widget(
+                                    ui,
+                                    layout_popup_id,
+                                    &layout_btn,
+                                    egui::PopupCloseBehavior::CloseOnClick,
+                                    |ui| {
+                                        ui.set_min_width(150.0);
                                         for alg in [
                                             LayoutAlgorithm::Hierarchical,
                                             LayoutAlgorithm::LayeredCrates,
@@ -1000,7 +1073,8 @@ impl RustGraphApp {
                                                 let _ = self.settings.save();
                                             }
                                         }
-                                    });
+                                    },
+                                );
                             }
                         }
                     });
@@ -3343,20 +3417,91 @@ impl eframe::App for RustGraphApp {
         }
 
         // Full Settings Modal
-        if let Some(SettingsModalAction::Confirmed { fonts_changed }) = show_settings_modal(
+        if let Some(settings_act) = show_settings_modal(
             ctx,
             &mut self.settings_modal,
             &mut self.settings,
             &self.palette,
         ) {
-            self.settings.clamp_values();
-            self.sidebar_layout_epoch = self.sidebar_layout_epoch.wrapping_add(1);
-            if fonts_changed {
-                apply_fonts(ctx, &self.settings);
+            match settings_act {
+                SettingsModalAction::Confirmed { fonts_changed } => {
+                    self.settings.clamp_values();
+                    self.sidebar_layout_epoch = self.sidebar_layout_epoch.wrapping_add(1);
+                    if fonts_changed {
+                        apply_fonts(ctx, &self.settings);
+                    }
+                    self.palette = apply_theme(ctx, &self.settings);
+                    let _ = self.settings.save();
+                    self.show_toast("Settings applied & saved");
+                }
+                SettingsModalAction::OpenThemeBuilder => {
+                    self.theme_builder.palette = self.palette;
+                    if let Some(name) = &self.settings.active_custom_theme {
+                        self.theme_builder.name = name.clone();
+                    }
+                    self.theme_builder.open = true;
+                }
             }
-            self.palette = apply_theme(ctx, &self.settings);
-            let _ = self.settings.save();
-            self.show_toast("Settings applied & saved");
+        }
+
+        // Interactive Theme Builder Window
+        if let Some(tb_act) = show_theme_builder(
+            ctx,
+            &mut self.theme_builder,
+            &self.settings.custom_themes,
+            &self.palette,
+        ) {
+            match tb_act {
+                ThemeBuilderAction::ApplyCustomTheme(custom) => {
+                    let name = custom.name.clone();
+                    if let Some(existing) = self
+                        .settings
+                        .custom_themes
+                        .iter_mut()
+                        .find(|t| t.name.eq_ignore_ascii_case(&name))
+                    {
+                        *existing = custom;
+                    } else {
+                        self.settings.custom_themes.push(custom);
+                    }
+                    self.settings.theme_mode = crate::config::ThemeMode::Custom;
+                    self.settings.active_custom_theme = Some(name.clone());
+                    // Keep open Settings draft in sync too
+                    if let Some(draft) = &mut self.settings_modal.draft {
+                        draft.custom_themes = self.settings.custom_themes.clone();
+                        draft.theme_mode = crate::config::ThemeMode::Custom;
+                        draft.active_custom_theme = Some(name.clone());
+                    }
+                    self.palette = apply_theme(ctx, &self.settings);
+                    let _ = self.settings.save();
+                    self.show_toast(format!("Applied custom theme '{name}'"));
+                }
+                ThemeBuilderAction::DeleteCustomTheme(name) => {
+                    self.settings
+                        .custom_themes
+                        .retain(|t| !t.name.eq_ignore_ascii_case(&name));
+                    if self
+                        .settings
+                        .active_custom_theme
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&name))
+                    {
+                        self.settings.active_custom_theme = None;
+                        self.settings.theme_mode = crate::config::ThemeMode::Dark;
+                        self.palette = apply_theme(ctx, &self.settings);
+                    }
+                    if let Some(draft) = &mut self.settings_modal.draft {
+                        draft.custom_themes = self.settings.custom_themes.clone();
+                        draft.theme_mode = self.settings.theme_mode;
+                        draft.active_custom_theme = self.settings.active_custom_theme.clone();
+                    }
+                    let _ = self.settings.save();
+                    self.show_toast(format!("Deleted custom theme '{name}'"));
+                }
+                ThemeBuilderAction::ShowToast(msg) => {
+                    self.show_toast(msg);
+                }
+            }
         }
 
         // Toast Notification overlay

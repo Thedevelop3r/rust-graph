@@ -8,4 +8,5 @@ pub mod graph_canvas;
 pub mod graph_views;
 pub mod modals;
 pub mod syntax;
+pub mod theme_builder;
 pub mod welcome_hub;

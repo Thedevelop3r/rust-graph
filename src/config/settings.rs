@@ -4,19 +4,41 @@ use std::path::{Path, PathBuf};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::theme::CustomTheme;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    CyberDark,
+    CyberLight,
+    SpaceDark,
+    SpaceLight,
+    Custom,
 }
 
 impl ThemeMode {
-    #[allow(dead_code)]
+    pub fn builtin_modes() -> &'static [Self] {
+        &[
+            Self::Dark,
+            Self::Light,
+            Self::CyberDark,
+            Self::CyberLight,
+            Self::SpaceDark,
+            Self::SpaceLight,
+        ]
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
+            Self::CyberDark => "Cyber Dark",
+            Self::CyberLight => "Cyber Light",
+            Self::SpaceDark => "Space Dark",
+            Self::SpaceLight => "Space Light",
+            Self::Custom => "Custom",
         }
     }
 
@@ -24,6 +46,11 @@ impl ThemeMode {
         *self = match self {
             Self::Dark => Self::Light,
             Self::Light => Self::Dark,
+            Self::CyberDark => Self::CyberLight,
+            Self::CyberLight => Self::CyberDark,
+            Self::SpaceDark => Self::SpaceLight,
+            Self::SpaceLight => Self::SpaceDark,
+            Self::Custom => Self::Dark,
         };
     }
 }
@@ -257,6 +284,8 @@ pub struct AppSettings {
 
     pub external_ides: Vec<ExternalIdeEntry>,
     pub recent_projects: Vec<RecentProject>,
+    pub custom_themes: Vec<CustomTheme>,
+    pub active_custom_theme: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -317,6 +346,8 @@ impl Default for AppSettings {
 
             external_ides: Vec::new(),
             recent_projects: Vec::new(),
+            custom_themes: Vec::new(),
+            active_custom_theme: None,
         }
     }
 }
