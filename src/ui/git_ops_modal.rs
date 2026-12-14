@@ -80,18 +80,25 @@ pub fn show_git_ops_modal(
 
     let mut action = None;
     let mut is_open = state.open;
+    let win_w = (ctx.screen_rect().width() - 60.0).clamp(480.0, 660.0);
+    let win_h = (ctx.screen_rect().height() - 80.0).clamp(420.0, 560.0);
 
     Window::new("Git Operations, Branches & Pull Requests")
         .open(&mut is_open)
         .collapsible(false)
-        .resizable(true)
-        .default_width(660.0)
-        .default_height(540.0)
+        .resizable(false)
+        .min_width(win_w)
+        .max_width(win_w)
+        .default_height(win_h)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
+            let content_w = win_w - 24.0;
+            ui.set_width(content_w);
+            ui.set_max_width(content_w);
+
             // Top Header: Current Branch + Running Status + Refresh
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Current Branch:").small().color(palette.text_muted));
+                ui.label(RichText::new("Branch:").small().color(palette.text_muted));
                 badge_pill(
                     ui,
                     current_branch.unwrap_or("detached HEAD"),
@@ -100,12 +107,15 @@ pub fn show_git_ops_modal(
                     Some(palette.accent),
                 );
                 if state.running {
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
-                    ui.label(
-                        RichText::new(&state.running_label)
-                            .small()
-                            .color(palette.accent),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&state.running_label)
+                                .small()
+                                .color(palette.accent),
+                        )
+                        .truncate(),
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -133,11 +143,16 @@ pub fn show_git_ops_modal(
             ui.separator();
 
             let enabled = !state.running;
+            let scroll_w = content_w - 14.0;
+            let card_inner_w = scroll_w - 22.0;
 
             egui::ScrollArea::vertical()
-                .max_height(370.0)
+                .max_height((win_h - 175.0).max(220.0))
                 .auto_shrink([false, false])
-                .show(ui, |ui| match state.tab {
+                .show(ui, |ui| {
+                    ui.set_width(scroll_w);
+                    ui.set_max_width(scroll_w);
+                    match state.tab {
                     GitOpsTab::Branches => {
                         // Sync Toolbar
                         ui.horizontal_wrapped(|ui| {
@@ -179,14 +194,14 @@ pub fn show_git_ops_modal(
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(10.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                ui.set_width(card_inner_w);
                                 section_kicker(ui, "CREATE NEW BRANCH", palette);
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut state.new_branch_name)
                                             .hint_text("e.g. feat/my-feature")
-                                            .desired_width((ui.available_width() - 150.0).max(160.0)),
+                                            .desired_width((card_inner_w - 150.0).max(160.0)),
                                     );
                                     if ui
                                         .add_enabled(
@@ -206,7 +221,7 @@ pub fn show_git_ops_modal(
                         ui.add(
                             egui::TextEdit::singleline(&mut state.branch_search)
                                 .hint_text("Filter local & remote branches...")
-                                .desired_width(f32::INFINITY),
+                                .desired_width(scroll_w - 4.0),
                         );
                         ui.add_space(6.0);
 
@@ -231,21 +246,26 @@ pub fn show_git_ops_modal(
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
+                                    ui.set_width(scroll_w - 18.0);
                                     ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(if is_cur {
-                                                format!("● {br}")
-                                            } else {
-                                                br.clone()
-                                            })
-                                            .font(FontId::new(12.0, FontFamily::Monospace))
-                                            .strong()
-                                            .color(if is_cur {
-                                                palette.accent
-                                            } else {
-                                                palette.text_primary
-                                            }),
-                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(if is_cur {
+                                                    format!("● {br}")
+                                                } else {
+                                                    br.clone()
+                                                })
+                                                .font(FontId::new(12.0, FontFamily::Monospace))
+                                                .strong()
+                                                .color(if is_cur {
+                                                    palette.accent
+                                                } else {
+                                                    palette.text_primary
+                                                }),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(br);
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if !is_cur {
                                                 if ui
@@ -298,12 +318,17 @@ pub fn show_git_ops_modal(
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
+                                        ui.set_width(scroll_w - 18.0);
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(rbr)
-                                                    .font(FontId::new(11.5, FontFamily::Monospace))
-                                                    .color(palette.text_secondary),
-                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(rbr)
+                                                        .font(FontId::new(11.5, FontFamily::Monospace))
+                                                        .color(palette.text_secondary),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(rbr);
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if ui
                                                     .add_enabled(enabled, egui::Button::new("Checkout").small())
@@ -328,9 +353,9 @@ pub fn show_git_ops_modal(
                             .fill(palette.elevated_bg)
                             .stroke(Stroke::new(1.0_f32, palette.border))
                             .corner_radius(CornerRadius::same(8))
-                            .inner_margin(12.0)
+                            .inner_margin(10.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                ui.set_width(card_inner_w);
                                 section_kicker(
                                     ui,
                                     "PULL INTERNAL PR OR FORK PR VIA LINK OR #ID",
@@ -344,16 +369,16 @@ pub fn show_git_ops_modal(
                                 );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut state.pr_input)
-                                        .hint_text("#123  or  https://github.com/owner/repo/pull/123  or  https://github.com/fork/repo/tree/branch")
-                                        .desired_width(f32::INFINITY),
+                                        .hint_text("#123  or  https://github.com/owner/repo/pull/123")
+                                        .desired_width(card_inner_w - 4.0),
                                 );
                                 ui.add_space(8.0);
 
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Remote (for #ID):").small().color(palette.text_secondary));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Remote:").small().color(palette.text_secondary));
                                     egui::ComboBox::from_id_salt("git_ops_pr_remote")
                                         .selected_text(&state.selected_remote)
-                                        .width(120.0)
+                                        .width(110.0)
                                         .show_ui(ui, |ui| {
                                             if state.remotes.is_empty() {
                                                 ui.selectable_value(
@@ -373,12 +398,12 @@ pub fn show_git_ops_modal(
                                             }
                                         });
 
-                                    ui.add_space(10.0);
-                                    ui.label(RichText::new("Local branch (optional):").small().color(palette.text_secondary));
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("Local branch:").small().color(palette.text_secondary));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut state.custom_pr_branch)
                                             .hint_text("auto: pr-123")
-                                            .desired_width(150.0),
+                                            .desired_width(140.0),
                                     );
                                 });
 
@@ -395,12 +420,15 @@ pub fn show_git_ops_modal(
                                                 .as_deref()
                                                 .unwrap_or(&state.selected_remote);
                                             let kind = if is_gitlab_mr { "GitLab MR" } else { "Pull Request" };
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "✓ Will fetch {kind} #{number} from {src} (works for both internal & fork PRs)"
-                                                ))
-                                                .small()
-                                                .color(palette.success),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "✓ Will fetch {kind} #{number} from {src} (internal & fork PRs)"
+                                                    ))
+                                                    .small()
+                                                    .color(palette.success),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                         Ok(PrTarget::ForkBranch {
@@ -408,16 +436,22 @@ pub fn show_git_ops_modal(
                                             owner,
                                             branch,
                                         }) => {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "✓ Will fetch fork branch '{branch}' from {owner} ({repo_url})"
-                                                ))
-                                                .small()
-                                                .color(palette.success),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "✓ Will fetch fork branch '{branch}' from {owner} ({repo_url})"
+                                                    ))
+                                                    .small()
+                                                    .color(palette.success),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                         Err(e) => {
-                                            ui.label(RichText::new(e).small().color(palette.warning));
+                                            ui.add(
+                                                egui::Label::new(RichText::new(e).small().color(palette.warning))
+                                                    .wrap(),
+                                            );
                                         }
                                     }
                                 }
@@ -456,23 +490,30 @@ pub fn show_git_ops_modal(
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(10.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                ui.set_width(card_inner_w);
                                 section_kicker(ui, "SUPPORTED FORMATS", palette);
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 for (ex, desc) in [
-                                    ("#123 or 123", "Fetches pull/123/head from selected remote (internal or fork PR)"),
-                                    ("https://github.com/owner/repo/pull/123", "Fetches PR #123 directly from that GitHub repo"),
+                                    ("#123  or  123", "Fetches pull/123/head from selected remote (internal or fork PR)"),
+                                    ("https://github.com/owner/repo/pull/123", "Fetches PR #123 directly from that GitHub repository"),
                                     ("https://gitlab.com/org/repo/-/merge_requests/45", "Fetches GitLab MR #45 via refs/merge-requests/45/head"),
                                     ("https://github.com/forkuser/repo/tree/my-branch", "Fetches a branch directly from any external fork"),
                                 ] {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
+                                    ui.add(
+                                        egui::Label::new(
                                             RichText::new(ex)
                                                 .font(FontId::new(11.0, FontFamily::Monospace))
                                                 .color(palette.accent),
-                                        );
-                                        ui.label(RichText::new(format!("— {desc}")).small().color(palette.text_secondary));
-                                    });
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(desc).small().color(palette.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(4.0);
                                 }
                             });
                     }
@@ -484,14 +525,14 @@ pub fn show_git_ops_modal(
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(10.0)
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                ui.set_width(card_inner_w);
                                 section_kicker(ui, "QUICK COMMIT & STASH", palette);
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut state.commit_message)
                                             .hint_text("Commit message...")
-                                            .desired_width((ui.available_width() - 165.0).max(160.0)),
+                                            .desired_width((card_inner_w - 155.0).max(160.0)),
                                     );
                                     if ui
                                         .add_enabled(
@@ -510,7 +551,7 @@ pub fn show_git_ops_modal(
                                     ui.add(
                                         egui::TextEdit::singleline(&mut state.stash_message)
                                             .hint_text("Optional stash note...")
-                                            .desired_width((ui.available_width() - 190.0).max(140.0)),
+                                            .desired_width((card_inner_w - 180.0).max(140.0)),
                                     );
                                     if ui
                                         .add_enabled(enabled, egui::Button::new("Stash All"))
@@ -554,14 +595,19 @@ pub fn show_git_ops_modal(
                                 };
                                 ui.horizontal(|ui| {
                                     badge_pill(ui, code, col, palette.panel_bg, Some(col));
-                                    ui.label(
-                                        RichText::new(path)
-                                            .font(FontId::new(11.5, FontFamily::Monospace))
-                                            .color(palette.text_primary),
-                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(path)
+                                                .font(FontId::new(11.5, FontFamily::Monospace))
+                                                .color(palette.text_primary),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(path);
                                 });
                             }
                         }
+                    }
                     }
                 });
 
@@ -576,12 +622,15 @@ pub fn show_git_ops_modal(
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(8.0)
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                        ui.set_width(content_w - 18.0);
                         egui::ScrollArea::vertical().max_height(64.0).show(ui, |ui| {
-                            ui.label(
-                                RichText::new(msg)
-                                    .font(FontId::new(11.0, FontFamily::Monospace))
-                                    .color(if *ok { Color32::from_rgb(134, 239, 172) } else { col }),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(msg)
+                                        .font(FontId::new(11.0, FontFamily::Monospace))
+                                        .color(if *ok { Color32::from_rgb(134, 239, 172) } else { col }),
+                                )
+                                .wrap(),
                             );
                         });
                     });
