@@ -740,8 +740,8 @@ pub fn show_settings_modal(
             confirmed.clamp_values();
             *live_settings = confirmed;
         }
+        state.draft = Some(live_settings.clone());
         let fonts_changed = state.fonts_dirty;
-        state.open = false;
         state.dirty = false;
         state.fonts_dirty = false;
         return Some(SettingsModalAction::Confirmed { fonts_changed });
