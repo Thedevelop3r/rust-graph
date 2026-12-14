@@ -8,17 +8,19 @@ Open any Cargo crate or multi-crate workspace to generate interactive architectu
 
 ## Key Features
 
-### 9 Human-Readable Graph Visualization Modes
+### 21 Graph, Spatial, Matrix & Analytics Views
 Switch instantly via the docked vertical **Graph Tool Rail**:
-- **Architecture:** Full file/module node-and-edge canvas with entry-point badges, connection ports, minimap, Hierarchical / Layered Crates / Force-Directed layouts, Blast-Radius focus mode, Git Diff Heatmap, and Rust Code Audit overlays (`unsafe` spotlight, complexity, Tarjan circular dependency detection, unused/orphan detection).
-- **Containers (C4 Semantic Zoom):** Collapsible workspace crate boxes with inter-crate dependency arrows—ideal for large multi-crate repositories.
-- **Call Story:** Left-to-right execution walkthrough starting from `main.rs` (double-click any node to re-root).
-- **Swimlanes:** Layered whiteboard view grouping files into *Entry Points*, *UI / Presentation*, *Core / Engine*, *Data / Parser / IO*, and *Utilities*.
-- **Treemap:** Proportional area = Lines of Code, colorable by *Complexity*, *Unsafe*, *Git Diff*, or *Crate*.
-- **Data Model:** Auto-generated cards for public Rust `struct`, `enum`, and `trait` definitions with `impl` annotations.
-- **Mod Tree:** Clean horizontal `mod` ownership mind-map without `use` cross-link clutter.
-- **Radial:** Circular coupling ring highlighting inter-crate / inter-module dependencies on hover.
-- **Traits:** Trait ↔ Implementor explorer with dashed `impl` connections.
+- **Graph & Flow Views:**
+  - **Architecture:** Full file/module node-and-edge canvas with entry-point badges, connection ports, minimap, Hierarchical / Layered Crates / Force-Directed layouts, Blast-Radius focus mode, Git Diff Heatmap, and Rust Code Audit overlays (`unsafe` spotlight, complexity, Tarjan cycles, unused/orphan detection).
+  - **Incremental 1-Layer Exploration:** Right-click any node, crate, or explorer file and select **Go 1 Layer Deep** to isolate it with only its direct callers/callees, then expand `+1 Layer`, **Step Back**, or **Exit Incremental**—ideal for navigating mega-repos without visual overload.
+  - **Containers (C4 Semantic Zoom):** Collapsible workspace crate boxes with inter-crate dependency arrows and one-click `1 Layer →` drill-down.
+  - **Call Story / Swimlanes / Data Model / Mod Tree / Radial / Traits:** Execution walkthroughs, architectural swimlanes, public struct/enum/trait schemas, `mod` ownership trees, circular coupling rings, and `impl Trait` explorers.
+  - **Sankey Flow / PR Diff Impact / Error Flow / Async & Concurrency:** Weighted import ribbons, Git-modified 1-hop PR review graphs, error propagation maps, and async/channel/worker topologies.
+- **Non-Graph & Analytics Views:**
+  - **Treemap, Sunburst & Flame/Icicle:** Zoomable proportional LOC visualizations across Workspace → Crate → Folder → File.
+  - **Dep Matrix (DSM):** Interactive adjacency heatmap highlighting circular dependencies above the diagonal.
+  - **Code City 2.5D:** Isometric 2.5D buildings sized by LOC & symbols, colored by crate, `unsafe`, or Git status.
+  - **Hotspot Plot, Health Ledger, API Surface & Dossier Brief:** Churn-vs-complexity scatter quadrant, sortable engineering metrics table, live collapsible public API contract, and plain-English file briefs.
 
 ### Built-in Rust Code Viewer & Editor
 - Multi-tab Rust syntax-highlighted editor (Dark & Light themes) with atomic `Ctrl+S` save, `rustfmt` formatting, and external-edit conflict detection.
@@ -29,7 +31,8 @@ Switch instantly via the docked vertical **Graph Tool Rail**:
 ### External IDE Integration ("Open With ▶")
 - Left-click or right-click any file node or crate card to launch **Visual Studio Code**, **Visual Studio**, **RustRover**, **Zed**, **Cursor**, **Sublime Text**, **Neovim**, **Notepad++**, or any custom configured editor—directly at the clicked symbol's line number.
 
-### Git Commit History & Time-Travel Diff
+### Git Operations, Branch Switching, PR Checkout & History
+- Click the top-bar **`⎇ <branch>`** pill or **Branches & PRs** to switch local/remote branches, create/delete branches, fetch/pull, stash/pop, stage & commit, and **fetch/checkout internal PRs, fork PRs, GitLab MRs, or external fork branches** via `#ID` or URL.
 - Browse **All Repository Commits** or **Single-File History** with a visual branch timeline, revision scrubber slider, changed-file pills, and **Side-by-Side / Unified / Full File** diff views.
 - Includes `Ctrl+Scroll` zoom, `Ctrl+F` search, `Ctrl+G` go-to-line, **Only Changes** hunk filter, inline Git Blame in the editor, and version restore.
 
@@ -38,12 +41,13 @@ Switch instantly via the docked vertical **Graph Tool Rail**:
 - Left-click any crate for targeted **`cargo check -p`**, **`cargo clippy -p`**, **`cargo test -p`**, `Cargo.toml` editing, Git history, or direct `crates.io` / `docs.rs` links.
 
 ### Engineered for Large Codebases
-- Parallel multi-core AST parsing with 16 MB worker stacks and automatic linear-scanner fallback for huge generated `.rs` files.
+- Parallel multi-core AST parsing with 16 MB worker stacks (or **Deep Analysis** mode with 32 MB stacks and full `syn` AST parsing up to 4 MB per file) and automatic linear-scanner fallback for huge generated `.rs` files.
 - Zero per-frame graph cloning (`Arc<ProjectGraph>`), precomputed O(1) adjacency lists, cached sidebar & Treemap layouts, viewport-first culling, and configurable `tests/`/`examples/` filtering.
 
-### Appearance, Fonts & Scaling
-- Synchronized **Dark** and **Light** themes with customizable UI scale (`0.75x`–`2.0x`), independent UI/code/graph font sizes, custom `.ttf`/`.otf` font overrides, corner radius, grid/edge styles, and per-project saved layouts & camera bookmarks.
-- Export any architecture view as **SVG**, **2× High-DPI PNG**, or **Mermaid `.md`**.
+### Themes, JSON Theme Builder & Per-Sidebar Customization
+- 6 built-in themes (**Dark**, **Light**, **Cyber Dark**, **Cyber Light**, **Space Dark**, **Space Light**) plus a full **Theme Builder** with live preview and **JSON Import / Export**.
+- Buffered **Confirm / Cancel** Settings modal with independent **width, font size, and font family** controls for every sidebar (Project Explorer, Graph Tool Rail, Node Inspector), customizable UI scale (`0.75x`–`2.0x`), custom `.ttf`/`.otf` font overrides, and per-project saved layouts & camera bookmarks.
+- Export any architecture view (including Incremental subgraphs) as **SVG**, **2× High-DPI PNG**, or **Mermaid `.md`** using the active theme.
 
 ---
 

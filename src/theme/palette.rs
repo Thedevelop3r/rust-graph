@@ -27,6 +27,9 @@ pub fn color_to_hex(c: Color32) -> String {
 
 pub fn hex_to_color(s: &str) -> Result<Color32, String> {
     let h = s.trim().trim_start_matches('#');
+    if !h.is_ascii() {
+        return Err(format!("Invalid non-ASCII hex color '{s}'"));
+    }
     match h.len() {
         6 => {
             let r = u8::from_str_radix(&h[0..2], 16).map_err(|e| e.to_string())?;
@@ -505,5 +508,7 @@ mod tests {
         assert!(json.contains("#070814"));
         let decoded: CustomTheme = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, theme);
+        // Non-ASCII 6-byte string must return Err rather than panicking
+        assert!(hex_to_color("#ééé").is_err());
     }
 }

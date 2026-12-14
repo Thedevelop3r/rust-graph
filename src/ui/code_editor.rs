@@ -44,9 +44,18 @@ impl EditorTab {
     }
 
     pub fn save_atomic(&mut self) -> std::io::Result<()> {
-        let tmp = self.path.with_extension("rs.rgtmp");
+        let mut tmp_name = self
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_os_string();
+        tmp_name.push(".rgtmp");
+        let tmp = self.path.with_file_name(tmp_name);
         fs::write(&tmp, &self.content)?;
-        fs::rename(&tmp, &self.path)?;
+        if let Err(err) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
         self.saved_content = self.content.clone();
         self.external_change_detected = false;
         Ok(())
@@ -93,8 +102,14 @@ pub enum EditorAction {
 }
 
 pub fn format_file_with_rustfmt(path: &Path) -> Result<String, String> {
-    let output = Command::new("rustfmt")
-        .arg(path)
+    let mut cmd = Command::new("rustfmt");
+    cmd.arg(path);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("Failed to run rustfmt: {e}"))?;
     if !output.status.success() {

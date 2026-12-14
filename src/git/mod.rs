@@ -163,6 +163,16 @@ pub fn load_git_heatmap_against(root: &Path, base_ref: Option<&str>) -> HashMap<
     load_git_heatmap(root)
 }
 
+fn parse_porcelain_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    // Renamed entries look like `old/path.rs -> new/path.rs`
+    let dest = trimmed
+        .rsplit_once(" -> ")
+        .map(|(_, new_p)| new_p)
+        .unwrap_or(trimmed);
+    dest.trim().trim_matches('"').replace('\\', "/")
+}
+
 pub fn load_git_heatmap(root: &Path) -> HashMap<String, FileDiffStats> {
     let mut map: HashMap<String, FileDiffStats> = HashMap::new();
     if !is_git_repo(root) {
@@ -172,11 +182,11 @@ pub fn load_git_heatmap(root: &Path) -> HashMap<String, FileDiffStats> {
     // Check working tree status first
     if let Some(status_out) = git_cmd(root, &["status", "--porcelain"]) {
         for line in status_out.lines() {
-            if line.len() < 4 {
+            if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) {
                 continue;
             }
             let code = &line[..2];
-            let path = line[3..].trim().trim_matches('"').replace('\\', "/");
+            let path = parse_porcelain_path(&line[3..]);
             let status = if code.contains('?') || code.contains('A') {
                 GitFileStatus::Added
             } else if code.contains('D') {
@@ -629,10 +639,10 @@ pub fn working_tree_changes(root: &Path) -> Vec<(String, String)> {
         return Vec::new();
     };
     out.lines()
-        .filter(|l| l.len() >= 4)
+        .filter(|l| l.len() >= 4 && l.is_char_boundary(2) && l.is_char_boundary(3))
         .map(|l| {
             let code = l[..2].trim().to_owned();
-            let path = l[3..].trim().trim_matches('"').replace('\\', "/");
+            let path = parse_porcelain_path(&l[3..]);
             (if code.is_empty() { "M".to_owned() } else { code }, path)
         })
         .collect()
@@ -817,6 +827,10 @@ mod tests {
                 owner: "alice".to_owned(),
                 branch: "fix/parser".to_owned(),
             }
+        );
+        assert_eq!(
+            parse_porcelain_path("src/old.rs -> src/new.rs"),
+            "src/new.rs"
         );
     }
 }

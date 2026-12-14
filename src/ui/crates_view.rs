@@ -117,7 +117,7 @@ pub fn show_crates_view(
             ui.add(
                 egui::TextEdit::singleline(&mut state.search_query)
                     .hint_text("Filter crates...")
-                    .desired_width(f32::INFINITY),
+                    .desired_width((left_w - 10.0).max(120.0)),
             );
             ui.add_space(4.0);
             ui.checkbox(&mut state.show_workspace, format!("Workspace Crates ({ws_count})"));
@@ -146,13 +146,26 @@ pub fn show_crates_view(
                         };
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("●").color(badge_col));
+                            let lbl = format!("{}  {}", k.name, k.version);
                             if ui
-                                .selectable_label(
-                                    sel,
-                                    RichText::new(format!("{}  {}", k.name, k.version))
-                                        .monospace()
-                                        .size(12.0),
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(&lbl).monospace().size(12.0).color(if sel {
+                                            palette.accent
+                                        } else {
+                                            palette.text_primary
+                                        }),
+                                    )
+                                    .fill(if sel {
+                                        palette.accent_soft
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE)
+                                    .truncate(),
                                 )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(&lbl)
                                 .clicked()
                             {
                                 state.selected_crate = Some(k.name.clone());
@@ -304,7 +317,10 @@ pub fn show_crates_view(
                         }
                     }
 
-                    // Draw curved dependency arrows with arrowheads
+                    // Draw curved dependency arrows with arrowheads (viewport-culled & budgeted for mega-repos)
+                    let clip_rect = ui.clip_rect();
+                    let mut drawn_arrows = 0usize;
+                    let max_unhighlighted_arrows = 450usize;
                     for k in &ws_crates {
                         let Some(&from_r) = card_rects.get(k.name.as_str()) else {
                             continue;
@@ -317,9 +333,18 @@ pub fn show_crates_view(
                             let Some(&to_r) = card_rects.get(dep.name.as_str()) else {
                                 continue;
                             };
+                            if !clip_rect.intersects(from_r.union(to_r)) {
+                                continue;
+                            }
                             let to_sel =
                                 state.selected_crate.as_deref() == Some(dep.name.as_str());
                             let highlighted = from_sel || to_sel;
+                            if !highlighted {
+                                if drawn_arrows >= max_unhighlighted_arrows {
+                                    continue;
+                                }
+                                drawn_arrows += 1;
+                            }
                             let base_col = if highlighted {
                                 palette.accent
                             } else {

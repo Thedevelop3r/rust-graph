@@ -3228,6 +3228,13 @@ impl eframe::App for RustGraphApp {
                                         let dest = root.join(&rel);
                                         match fs::write(&dest, &self.git_history.new_content) {
                                             Ok(()) => {
+                                                for tab in &mut self.editor_tabs {
+                                                    if tab.path == dest {
+                                                        tab.content = self.git_history.new_content.clone();
+                                                        tab.saved_content = self.git_history.new_content.clone();
+                                                        tab.external_change_detected = false;
+                                                    }
+                                                }
                                                 self.show_toast(format!(
                                                     "Restored {rel} from commit"
                                                 ));

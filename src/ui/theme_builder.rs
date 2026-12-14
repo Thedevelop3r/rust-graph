@@ -398,12 +398,13 @@ fn draw_theme_preview(ui: &mut Ui, p: &ThemePalette, width: f32) {
         Align2::CENTER_CENTER,
         "Accent",
         FontId::new(9.5, FontFamily::Proportional),
-        if p.is_dark { Color32::BLACK } else { Color32::WHITE },
+        p.on_accent(),
     );
 
-    // Two mini graph node cards + connecting edge
-    let n1 = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, rect.min.y + 52.0), Vec2::new(136.0, 74.0));
-    let n2 = Rect::from_min_size(Pos2::new(rect.max.x - 152.0, rect.min.y + 66.0), Vec2::new(136.0, 74.0));
+    // Two mini graph node cards + connecting edge (responsive width so they never overlap)
+    let node_w = ((rect.width() - 48.0) * 0.46).clamp(96.0, 136.0);
+    let n1 = Rect::from_min_size(Pos2::new(rect.min.x + 14.0, rect.min.y + 52.0), Vec2::new(node_w, 74.0));
+    let n2 = Rect::from_min_size(Pos2::new(rect.max.x - node_w - 14.0, rect.min.y + 66.0), Vec2::new(node_w, 74.0));
 
     painter.line_segment(
         [Pos2::new(n1.max.x, n1.center().y), Pos2::new(n2.min.x, n2.center().y)],
@@ -434,29 +435,30 @@ fn draw_theme_preview(ui: &mut Ui, p: &ThemePalette, width: f32) {
         );
     }
 
-    // Status pills row
+    // Status pills row (dynamically sized to fit any preview width)
     let py = rect.min.y + 154.0;
-    for (idx, (lbl, fg, bg)) in [
+    let pills = [
         ("OK", p.success, p.success_soft),
         ("WARN", p.warning, p.warning_soft),
         ("ERR", p.error, p.error_soft),
         ("CRATE", p.crate_color, p.elevated_bg),
         ("TRAIT", p.trait_color, p.elevated_bg),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let gap = 5.0;
+    let avail_pills_w = (rect.width() - 28.0).max(160.0);
+    let pill_w = ((avail_pills_w - gap * (pills.len() as f32 - 1.0)) / pills.len() as f32).clamp(32.0, 56.0);
+    for (idx, (lbl, fg, bg)) in pills.into_iter().enumerate() {
         let pill = Rect::from_min_size(
-            Pos2::new(rect.min.x + 14.0 + idx as f32 * 56.0, py),
-            Vec2::new(50.0, 20.0),
+            Pos2::new(rect.min.x + 14.0 + idx as f32 * (pill_w + gap), py),
+            Vec2::new(pill_w, 20.0),
         );
         painter.rect_filled(pill, CornerRadius::same(4), bg);
         painter.rect_stroke(pill, CornerRadius::same(4), Stroke::new(0.8_f32, fg), StrokeKind::Inside);
-        painter.text(
+        painter.with_clip_rect(pill).text(
             pill.center(),
             Align2::CENTER_CENTER,
             lbl,
-            FontId::new(9.0, FontFamily::Monospace),
+            FontId::new(8.5, FontFamily::Monospace),
             fg,
         );
     }
