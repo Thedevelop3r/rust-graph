@@ -3336,33 +3336,19 @@ impl eframe::App for RustGraphApp {
         }
 
         // Full Settings Modal
-        if let Some(act) = show_settings_modal(
+        if let Some(SettingsModalAction::Confirmed { fonts_changed }) = show_settings_modal(
             ctx,
             &mut self.settings_modal,
             &mut self.settings,
             &self.palette,
         ) {
-            match act {
-                SettingsModalAction::Changed => {
-                    self.settings.clamp_values();
-                    self.palette = apply_theme(ctx, &self.settings);
-                    let _ = self.settings.save();
-                }
-                SettingsModalAction::FontsChanged => {
-                    self.settings.clamp_values();
-                    apply_fonts(ctx, &self.settings);
-                    self.palette = apply_theme(ctx, &self.settings);
-                    let _ = self.settings.save();
-                }
-                SettingsModalAction::RedetectIdes => {
-                    merge_detected_ides(&mut self.settings.external_ides);
-                    let _ = self.settings.save();
-                    self.show_toast(format!(
-                        "Detected {} external IDE(s)",
-                        self.settings.external_ides.len()
-                    ));
-                }
+            self.settings.clamp_values();
+            if fonts_changed {
+                apply_fonts(ctx, &self.settings);
             }
+            self.palette = apply_theme(ctx, &self.settings);
+            let _ = self.settings.save();
+            self.show_toast("Settings applied & saved");
         }
 
         // Toast Notification overlay

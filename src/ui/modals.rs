@@ -259,38 +259,54 @@ pub enum SettingsTab {
 pub struct SettingsModalState {
     pub open: bool,
     pub tab: SettingsTab,
+    pub draft: Option<AppSettings>,
+    pub dirty: bool,
+    pub fonts_dirty: bool,
     pub new_ide_name: String,
     pub new_ide_exe: String,
     pub new_ide_args: String,
 }
 
 pub enum SettingsModalAction {
-    Changed,
-    FontsChanged,
-    RedetectIdes,
+    Confirmed { fonts_changed: bool },
 }
 
 pub fn show_settings_modal(
     ctx: &egui::Context,
     state: &mut SettingsModalState,
-    settings: &mut AppSettings,
+    live_settings: &mut AppSettings,
     palette: &ThemePalette,
 ) -> Option<SettingsModalAction> {
     if !state.open {
+        state.draft = None;
+        state.dirty = false;
+        state.fonts_dirty = false;
         return None;
     }
 
-    let mut action = None;
+    let settings = state.draft.get_or_insert_with(|| live_settings.clone());
+    let mut dirty = state.dirty;
+    let mut fonts_dirty = state.fonts_dirty;
+    let mut confirm_clicked = false;
+    let mut cancel_clicked = false;
     let mut is_open = state.open;
+
+    let win_w = (ctx.screen_rect().width() - 60.0).clamp(500.0, 660.0);
+    let win_h = (ctx.screen_rect().height() - 80.0).clamp(440.0, 580.0);
 
     Window::new("rust-graph Settings")
         .open(&mut is_open)
         .collapsible(false)
-        .resizable(true)
-        .default_width(640.0)
-        .default_height(550.0)
+        .resizable(false)
+        .min_width(win_w)
+        .max_width(win_w)
+        .default_height(win_h)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
+            let content_w = win_w - 24.0;
+            ui.set_width(content_w);
+            ui.set_max_width(content_w);
+
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut state.tab, SettingsTab::Appearance, "Appearance");
                 ui.selectable_value(&mut state.tab, SettingsTab::FontsAndScales, "Fonts & Scales");
@@ -299,7 +315,12 @@ pub fn show_settings_modal(
             });
             ui.separator();
 
-            egui::ScrollArea::vertical().show(ui, |ui| match state.tab {
+            egui::ScrollArea::vertical()
+                .max_height((win_h - 125.0).max(240.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(content_w - 14.0);
+                    match state.tab {
                 SettingsTab::Appearance => {
                     settings_card(ui, "THEME & COLOR SYSTEM", palette, |ui| {
                         ui.horizontal(|ui| {
@@ -307,13 +328,13 @@ pub fn show_settings_modal(
                                 .selectable_value(&mut settings.theme_mode, ThemeMode::Dark, "Dark Theme")
                                 .changed()
                             {
-                                action = Some(SettingsModalAction::Changed);
+                                dirty = true;
                             }
                             if ui
                                 .selectable_value(&mut settings.theme_mode, ThemeMode::Light, "Light Theme")
                                 .changed()
                             {
-                                action = Some(SettingsModalAction::Changed);
+                                dirty = true;
                             }
                         });
                     });
@@ -324,7 +345,7 @@ pub fn show_settings_modal(
                         ui.horizontal(|ui| {
                             for g in [CanvasGridStyle::Dots, CanvasGridStyle::Lines, CanvasGridStyle::Solid] {
                                 if ui.selectable_value(&mut settings.canvas_grid_style, g, g.label()).changed() {
-                                    action = Some(SettingsModalAction::Changed);
+                                    dirty = true;
                                 }
                             }
                         });
@@ -333,44 +354,44 @@ pub fn show_settings_modal(
                         ui.horizontal(|ui| {
                             for e in [EdgeStyle::Bezier, EdgeStyle::Orthogonal, EdgeStyle::Straight] {
                                 if ui.selectable_value(&mut settings.edge_style, e, e.label()).changed() {
-                                    action = Some(SettingsModalAction::Changed);
+                                    dirty = true;
                                 }
                             }
                         });
                         ui.add_space(8.0);
                         if ui.add(egui::Slider::new(&mut settings.card_corner_radius, 2.0..=16.0).text("Card Corner Radius")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.edge_thickness, 1.0..=4.0).text("Edge Thickness")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.checkbox(&mut settings.enable_glow, "Enable selection & entry glow").changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.checkbox(&mut settings.reduced_motion, "Reduced motion (instant camera jumps)").changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                     });
                 }
                 SettingsTab::FontsAndScales => {
                     settings_card(ui, "TYPOGRAPHY & SCALE", palette, |ui| {
                         if ui.add(egui::Slider::new(&mut settings.ui_scale, 0.75..=2.0).step_by(0.05).text("Global UI Scale")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.ui_font_size, 10.0..=20.0).step_by(0.5).text("UI Font Size (pt)")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.code_font_size, 10.0..=24.0).step_by(0.5).text("Code Editor Font Size (pt)")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.graph_title_font_size, 10.0..=20.0).step_by(0.5).text("Graph Node Title Size (pt)")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.graph_body_font_size, 9.0..=16.0).step_by(0.5).text("Graph Node Body Size (pt)")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                         if ui.add(egui::Slider::new(&mut settings.zoom_sensitivity, 0.5..=2.5).step_by(0.1).text("Canvas Zoom Sensitivity")).changed() {
-                            action = Some(SettingsModalAction::Changed);
+                            dirty = true;
                         }
                     });
 
@@ -379,7 +400,7 @@ pub fn show_settings_modal(
                         ui.horizontal(|ui| {
                             for d in [NodeDensity::Compact, NodeDensity::Comfortable, NodeDensity::Expanded] {
                                 if ui.selectable_value(&mut settings.node_density, d, d.label()).changed() {
-                                    action = Some(SettingsModalAction::Changed);
+                                    dirty = true;
                                 }
                             }
                         });
@@ -389,19 +410,22 @@ pub fn show_settings_modal(
                                 && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file()
                             {
                                 settings.custom_ui_font_path = Some(p);
-                                action = Some(SettingsModalAction::FontsChanged);
+                                dirty = true;
+                                fonts_dirty = true;
                             }
                             if ui.button("Choose Code Font...").clicked()
                                 && let Some(p) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file()
                             {
                                 settings.custom_code_font_path = Some(p);
-                                action = Some(SettingsModalAction::FontsChanged);
+                                dirty = true;
+                                fonts_dirty = true;
                             }
                             if ui.button("Reset Visual Defaults").clicked() {
                                 settings.reset_visual_defaults();
                                 settings.custom_ui_font_path = None;
                                 settings.custom_code_font_path = None;
-                                action = Some(SettingsModalAction::FontsChanged);
+                                dirty = true;
+                                fonts_dirty = true;
                             }
                         });
                     });
@@ -411,19 +435,19 @@ pub fn show_settings_modal(
                     ui.horizontal(|ui| {
                         for l in [LayoutAlgorithm::Hierarchical, LayoutAlgorithm::LayeredCrates, LayoutAlgorithm::ForceDirected] {
                             if ui.selectable_value(&mut settings.default_layout, l, l.label()).changed() {
-                                action = Some(SettingsModalAction::Changed);
+                                dirty = true;
                             }
                         }
                     });
                     ui.add_space(8.0);
                     if ui.add(egui::Slider::new(&mut settings.blast_radius_hops, 1..=4).text("Blast Radius Hops")).changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.show_private_symbols, "Show private functions, structs & variables").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.include_tests_and_examples, "Include tests/, benches/, examples/ when parsing (slower on mega-repos)").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui
                         .checkbox(
@@ -432,30 +456,30 @@ pub fn show_settings_modal(
                         )
                         .changed()
                     {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.auto_reload_on_save, "Auto-reload graph when files change on disk").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.enable_git_indexing, "Enable Git branch & heatmap indexing").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     ui.separator();
                     ui.label(RichText::new("Built-in Code Editor").strong());
                     if ui.checkbox(&mut settings.show_line_numbers, "Show line numbers").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.show_inline_blame, "Show inline Git blame").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if ui.checkbox(&mut settings.word_wrap, "Word wrap").changed() {
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     ui.horizontal(|ui| {
                         ui.label("Default Diff Mode:");
                         for m in [DiffViewMode::SideBySide, DiffViewMode::Unified, DiffViewMode::FullFile] {
                             if ui.selectable_value(&mut settings.default_diff_mode, m, m.label()).changed() {
-                                action = Some(SettingsModalAction::Changed);
+                                dirty = true;
                             }
                         }
                     });
@@ -487,7 +511,8 @@ pub fn show_settings_modal(
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Configured External IDEs").strong());
                         if ui.button("Re-detect Installed IDEs").clicked() {
-                            action = Some(SettingsModalAction::RedetectIdes);
+                            crate::ide::merge_detected_ides(&mut settings.external_ides);
+                            dirty = true;
                         }
                     });
                     ui.add_space(6.0);
@@ -503,11 +528,14 @@ pub fn show_settings_modal(
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(&ide.name).strong());
-                                    ui.label(
-                                        RichText::new(ide.executable.to_string_lossy())
-                                            .small()
-                                            .monospace()
-                                            .color(palette.text_muted),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(ide.executable.to_string_lossy())
+                                                .small()
+                                                .monospace()
+                                                .color(palette.text_muted),
+                                        )
+                                        .truncate(),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui.small_button("Remove").clicked() {
@@ -524,11 +552,11 @@ pub fn show_settings_modal(
                     }
                     if let Some(i) = remove_idx {
                         settings.external_ides.remove(i);
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                     if let Some(id) = set_default_id {
                         settings.set_default_ide(&id);
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
 
                     ui.add_space(10.0);
@@ -577,14 +605,81 @@ pub fn show_settings_modal(
                         state.new_ide_name.clear();
                         state.new_ide_exe.clear();
                         state.new_ide_args.clear();
-                        action = Some(SettingsModalAction::Changed);
+                        dirty = true;
                     }
                 }
+            }});
+
+            // Sticky Confirm / Cancel Footer
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if dirty {
+                    ui.label(
+                        RichText::new("● Unsaved changes")
+                            .small()
+                            .strong()
+                            .color(palette.accent),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("No pending changes")
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui::components::primary_button(
+                        ui,
+                        "Confirm",
+                        palette,
+                        Some(egui::vec2(92.0, 28.0)),
+                    )
+                    .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .add(
+                            egui::Button::new("Cancel")
+                                .min_size(egui::vec2(80.0, 28.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
+                });
             });
         });
 
+    state.dirty = dirty;
+    state.fonts_dirty = fonts_dirty;
+
+    if confirm_clicked {
+        if let Some(mut confirmed) = state.draft.take() {
+            confirmed.clamp_values();
+            *live_settings = confirmed;
+        }
+        let fonts_changed = state.fonts_dirty;
+        state.open = false;
+        state.dirty = false;
+        state.fonts_dirty = false;
+        return Some(SettingsModalAction::Confirmed { fonts_changed });
+    }
+
+    if cancel_clicked || !is_open {
+        state.open = false;
+        state.draft = None;
+        state.dirty = false;
+        state.fonts_dirty = false;
+        return None;
+    }
+
     state.open = is_open;
-    action
+    None
 }
 
 fn settings_card(ui: &mut Ui, title: &str, palette: &ThemePalette, add_contents: impl FnOnce(&mut Ui)) {
