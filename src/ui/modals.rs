@@ -552,13 +552,6 @@ pub fn show_settings_modal(
                     ui.add_space(10.0);
                     sidebar_controls(
                         ui,
-                        "GRAPH TOOL RAIL SIDEBAR (LEFT)",
-                        &mut settings.tool_rail_sidebar,
-                        130.0..=260.0,
-                    );
-                    ui.add_space(10.0);
-                    sidebar_controls(
-                        ui,
                         "NODE INSPECTOR SIDEBAR (RIGHT)",
                         &mut settings.inspector_sidebar,
                         220.0..=520.0,

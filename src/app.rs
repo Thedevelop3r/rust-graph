@@ -1889,186 +1889,210 @@ impl RustGraphApp {
         }
     }
 
-    fn show_graph_tool_rail(&mut self, ctx: &egui::Context) {
-        if self.active_tab != MainTab::Graph {
+    fn show_graph_secondary_bar(&mut self, ctx: &egui::Context) {
+        if self.show_hub || self.graph.is_none() || self.active_tab != MainTab::Graph {
             return;
         }
-        let rail_cfg = self.settings.tool_rail_sidebar.clone();
-        let rail_font = egui::FontId::new(rail_cfg.font_size, rail_cfg.font_family.egui_family());
-        egui::SidePanel::left("graph_tool_rail")
-            .resizable(false)
-            .exact_width(rail_cfg.width)
+        egui::TopBottomPanel::top("graph_secondary_bar")
             .frame(
                 Frame::new()
-                    .fill(self.palette.panel_bg)
+                    .fill(self.palette.elevated_bg)
                     .stroke(Stroke::new(1.0_f32, self.palette.border))
-                    .inner_margin(egui::Margin::symmetric(10, 10)),
+                    .inner_margin(egui::Margin::symmetric(12, 5)),
             )
             .show(ctx, |ui| {
-                apply_sidebar_typography(ui, &rail_cfg);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    section_kicker(ui, "GRAPH VIEWS", &self.palette);
-                    ui.add_space(4.0);
+                ui.spacing_mut().interact_size.y = 26.0;
+                ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+                ui.horizontal_centered(|ui| {
+                    ui.set_height(28.0);
 
-                    for &mode in GraphViewMode::graph_modes() {
-                        let active = self.overlays.view_mode == mode;
-                        let btn = egui::Button::new(
-                            RichText::new(mode.label())
-                                .font(rail_font.clone())
-                                .strong()
-                                .color(if active {
-                                    self.palette.accent
-                                } else {
-                                    self.palette.text_secondary
-                                }),
+                    // 1. View Selector Dropdown (all 21 Graph & Non-Graph views)
+                    let view_btn = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("View: {} ▾", self.overlays.view_mode.label()))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(self.palette.accent),
+                            )
+                            .fill(self.palette.accent_soft)
+                            .stroke(Stroke::new(1.0_f32, self.palette.accent))
+                            .min_size(egui::vec2(170.0, 26.0)),
                         )
-                        .fill(if active {
-                            self.palette.accent_soft
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(if active {
-                            Stroke::new(1.0_f32, self.palette.accent)
-                        } else {
-                            Stroke::NONE
-                        })
-                        .min_size(egui::vec2(ui.available_width(), (rail_cfg.font_size + 13.0).max(24.0)));
-
-                        if ui
-                            .add(btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                            && !active
-                        {
-                            self.overlays.view_mode = mode;
-                            self.camera.pan = egui::vec2(18.0, 20.0);
-                            self.camera.zoom = 0.92;
-                            self.camera.target_pan = None;
-                            self.camera.target_zoom = None;
-                        }
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Select any Graph or Non-Graph Analytics visualization");
+                    let view_popup_id = ui.make_persistent_id("graph_view_selector_popup");
+                    if view_btn.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(view_popup_id));
                     }
+                    egui::popup_below_widget(
+                        ui,
+                        view_popup_id,
+                        &view_btn,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(360.0);
+                            ui.columns(2, |cols| {
+                                cols[0].vertical(|ui| {
+                                    section_kicker(ui, "GRAPH & FLOW VIEWS", &self.palette);
+                                    ui.add_space(4.0);
+                                    for &mode in GraphViewMode::graph_modes() {
+                                        let active = self.overlays.view_mode == mode;
+                                        if ui
+                                            .selectable_label(active, mode.label())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                            && !active
+                                        {
+                                            self.overlays.view_mode = mode;
+                                            self.camera.pan = egui::vec2(18.0, 20.0);
+                                            self.camera.zoom = 0.92;
+                                            self.camera.target_pan = None;
+                                            self.camera.target_zoom = None;
+                                        }
+                                    }
+                                });
+                                cols[1].vertical(|ui| {
+                                    section_kicker(ui, "NON-GRAPH & ANALYTICS", &self.palette);
+                                    ui.add_space(4.0);
+                                    for &mode in GraphViewMode::non_graph_modes() {
+                                        let active = self.overlays.view_mode == mode;
+                                        if ui
+                                            .selectable_label(active, mode.label())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                            && !active
+                                        {
+                                            self.overlays.view_mode = mode;
+                                            self.camera.pan = egui::vec2(18.0, 20.0);
+                                            self.camera.zoom = 0.92;
+                                            self.camera.target_pan = None;
+                                            self.camera.target_zoom = None;
+                                        }
+                                    }
+                                });
+                            });
+                        },
+                    );
 
-                    ui.add_space(8.0);
                     ui.separator();
-                    ui.add_space(6.0);
-                    section_kicker(ui, "NON-GRAPH & ANALYTICS", &self.palette);
-                    ui.add_space(4.0);
 
-                    for &mode in GraphViewMode::non_graph_modes() {
-                        let active = self.overlays.view_mode == mode;
-                        let btn = egui::Button::new(
-                            RichText::new(mode.label())
-                                .font(rail_font.clone())
-                                .strong()
-                                .color(if active {
-                                    self.palette.accent
-                                } else {
-                                    self.palette.text_secondary
-                                }),
-                        )
-                        .fill(if active {
-                            self.palette.accent_soft
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(if active {
-                            Stroke::new(1.0_f32, self.palette.accent)
-                        } else {
-                            Stroke::NONE
-                        })
-                        .min_size(egui::vec2(ui.available_width(), 25.0));
-
-                        if ui
-                            .add(btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                            && !active
-                        {
-                            self.overlays.view_mode = mode;
-                            self.camera.pan = egui::vec2(18.0, 20.0);
-                            self.camera.zoom = 0.92;
-                            self.camera.target_pan = None;
-                            self.camera.target_zoom = None;
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    // Contextual options for the active Graph View Mode
+                    // 2. Contextual Overlays / Mode Options
                     match self.overlays.view_mode {
                         GraphViewMode::Architecture => {
-                            section_kicker(ui, "OVERLAYS", &self.palette);
-                            ui.add_space(6.0);
-                            ui.checkbox(&mut self.overlays.git_heatmap_active, "Git Heatmap");
-                            ui.checkbox(&mut self.overlays.audit_unsafe, "unsafe");
-                            ui.checkbox(&mut self.overlays.audit_complexity, "Complexity");
-                            ui.checkbox(&mut self.overlays.audit_cycles, "Cycles");
-                            ui.checkbox(&mut self.overlays.audit_orphans, "Unused");
-                            if self.overlays.blast_radius_active {
-                                ui.add_space(6.0);
-                                if ui
+                            let active_ov_count = [
+                                self.overlays.git_heatmap_active,
+                                self.overlays.audit_unsafe,
+                                self.overlays.audit_complexity,
+                                self.overlays.audit_cycles,
+                                self.overlays.audit_orphans,
+                            ]
+                            .into_iter()
+                            .filter(|&b| b)
+                            .count();
+                            let ov_lbl = if active_ov_count > 0 {
+                                format!("Overlays ({active_ov_count}) ▾")
+                            } else {
+                                "Overlays ▾".to_owned()
+                            };
+                            let ov_btn = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(ov_lbl).size(12.0).color(if active_ov_count > 0 {
+                                            self.palette.accent
+                                        } else {
+                                            self.palette.text_primary
+                                        }),
+                                    )
+                                    .fill(if active_ov_count > 0 {
+                                        self.palette.accent_soft
+                                    } else {
+                                        self.palette.panel_bg
+                                    })
+                                    .min_size(egui::vec2(0.0, 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Toggle Git Heatmap and Rust Code Audit overlays");
+                            let ov_popup_id = ui.make_persistent_id("graph_overlays_popup");
+                            if ov_btn.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(ov_popup_id));
+                            }
+                            egui::popup_below_widget(
+                                ui,
+                                ov_popup_id,
+                                &ov_btn,
+                                egui::PopupCloseBehavior::CloseOnClickOutside,
+                                |ui| {
+                                    ui.set_min_width(185.0);
+                                    section_kicker(ui, "VISUAL OVERLAYS", &self.palette);
+                                    ui.add_space(4.0);
+                                    ui.checkbox(&mut self.overlays.git_heatmap_active, "Git Heatmap");
+                                    ui.checkbox(&mut self.overlays.audit_unsafe, "unsafe Blocks");
+                                    ui.checkbox(&mut self.overlays.audit_complexity, "Complexity");
+                                    ui.checkbox(&mut self.overlays.audit_cycles, "Circular Deps");
+                                    ui.checkbox(&mut self.overlays.audit_orphans, "Unused / Orphans");
+                                },
+                            );
+
+                            if self.overlays.blast_radius_active
+                                && ui
                                     .add(
                                         egui::Button::new(
                                             RichText::new("Reset Focus ×")
+                                                .size(12.0)
                                                 .color(self.palette.accent),
                                         )
-                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                        .min_size(egui::vec2(0.0, 26.0)),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
-                                {
-                                    self.overlays.blast_radius_active = false;
-                                    self.overlays.blast_radius = None;
-                                }
+                            {
+                                self.overlays.blast_radius_active = false;
+                                self.overlays.blast_radius = None;
                             }
                         }
                         GraphViewMode::Treemap => {
-                            section_kicker(ui, "TREEMAP COLOR", &self.palette);
-                            ui.add_space(6.0);
-                            for mode in [
-                                TreemapColorBy::Complexity,
-                                TreemapColorBy::Unsafe,
-                                TreemapColorBy::GitStatus,
-                                TreemapColorBy::Crate,
-                            ] {
-                                let active = self.overlays.alt_views.treemap_color_by == mode;
-                                let btn = egui::Button::new(
-                                    RichText::new(mode.label()).size(12.0).color(if active {
-                                        self.palette.accent
-                                    } else {
-                                        self.palette.text_secondary
-                                    }),
+                            let color_btn = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!(
+                                            "Color: {} ▾",
+                                            self.overlays.alt_views.treemap_color_by.label()
+                                        ))
+                                        .size(12.0),
+                                    )
+                                    .min_size(egui::vec2(0.0, 26.0)),
                                 )
-                                .fill(if active {
-                                    self.palette.accent_soft
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .stroke(if active {
-                                    Stroke::new(1.0_f32, self.palette.accent)
-                                } else {
-                                    Stroke::NONE
-                                })
-                                .min_size(egui::vec2(ui.available_width(), 25.0));
-                                if ui
-                                    .add(btn)
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.overlays.alt_views.treemap_color_by = mode;
-                                }
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let color_popup_id = ui.make_persistent_id("treemap_color_popup");
+                            if color_btn.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(color_popup_id));
                             }
+                            egui::popup_below_widget(
+                                ui,
+                                color_popup_id,
+                                &color_btn,
+                                egui::PopupCloseBehavior::CloseOnClick,
+                                |ui| {
+                                    ui.set_min_width(145.0);
+                                    for mode in [
+                                        TreemapColorBy::Complexity,
+                                        TreemapColorBy::Unsafe,
+                                        TreemapColorBy::GitStatus,
+                                        TreemapColorBy::Crate,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.overlays.alt_views.treemap_color_by,
+                                            mode,
+                                            mode.label(),
+                                        );
+                                    }
+                                },
+                            );
                         }
                         GraphViewMode::Containers => {
-                            section_kicker(ui, "CONTAINERS", &self.palette);
-                            ui.add_space(6.0);
                             if ui
-                                .add(
-                                    egui::Button::new("Expand All")
-                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
-                                )
+                                .add(egui::Button::new("Expand All").min_size(egui::vec2(0.0, 26.0)))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                                 && let Some(g) = &self.graph
@@ -2081,10 +2105,7 @@ impl RustGraphApp {
                                 }
                             }
                             if ui
-                                .add(
-                                    egui::Button::new("Collapse All")
-                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
-                                )
+                                .add(egui::Button::new("Collapse All").min_size(egui::vec2(0.0, 26.0)))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -2092,228 +2113,156 @@ impl RustGraphApp {
                             }
                         }
                         GraphViewMode::ExecutionStory => {
-                            section_kicker(ui, "CALL STORY", &self.palette);
-                            ui.add_space(6.0);
                             if ui
-                                .add(
-                                    egui::Button::new("Reset to Entry")
-                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
-                                )
+                                .add(egui::Button::new("Reset to Entry").min_size(egui::vec2(0.0, 26.0)))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
                                 self.overlays.alt_views.story_root_node = None;
                             }
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Double-click any node to re-root the story.")
-                                    .small()
-                                    .color(self.palette.text_muted),
-                            );
                         }
                         GraphViewMode::DepMatrix => {
-                            section_kicker(ui, "MATRIX GROUPING", &self.palette);
-                            ui.add_space(4.0);
-                            ui.checkbox(
-                                &mut self.overlays.alt_views.dsm_by_folder,
-                                "Group by Folder",
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Red cells above diagonal indicate circular dependencies.")
-                                    .small()
-                                    .color(self.palette.text_muted),
-                            );
+                            let by_folder = self.overlays.alt_views.dsm_by_folder;
+                            let lbl = if by_folder {
+                                "Grouping: Folders"
+                            } else {
+                                "Grouping: Crates"
+                            };
+                            if ui
+                                .add(egui::Button::new(lbl).min_size(egui::vec2(0.0, 26.0)))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.overlays.alt_views.dsm_by_folder = !by_folder;
+                            }
                         }
                         GraphViewMode::Sunburst => {
-                            section_kicker(ui, "SUNBURST", &self.palette);
-                            ui.add_space(4.0);
                             if self.overlays.alt_views.sunburst_drill_crate.is_some()
                                 && ui
-                                    .add(
-                                        egui::Button::new("Reset Zoom")
-                                            .min_size(egui::vec2(ui.available_width(), 25.0)),
-                                    )
+                                    .add(egui::Button::new("← Reset Zoom").min_size(egui::vec2(0.0, 26.0)))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                             {
                                 self.overlays.alt_views.sunburst_drill_crate = None;
                             }
-                            ui.label(
-                                RichText::new("Click inner ring to drill into crate; click center to zoom out.")
-                                    .small()
-                                    .color(self.palette.text_muted),
-                            );
                         }
-                        GraphViewMode::FlameIcicle => {
-                            section_kicker(ui, "FLAME / ICICLE", &self.palette);
-                            ui.add_space(4.0);
+                        GraphViewMode::FlameIcicle
                             if self.overlays.alt_views.icicle_drill_crate.is_some()
                                 && ui
                                     .add(
-                                        egui::Button::new("Reset Zoom")
-                                            .min_size(egui::vec2(ui.available_width(), 25.0)),
+                                        egui::Button::new("← Reset Zoom")
+                                            .min_size(egui::vec2(0.0, 26.0)),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                self.overlays.alt_views.icicle_drill_crate = None;
-                            }
-                            ui.label(
-                                RichText::new("Click any crate bar to zoom in; double-click a file bar to open.")
-                                    .small()
-                                    .color(self.palette.text_muted),
-                            );
+                                    .clicked() =>
+                        {
+                            self.overlays.alt_views.icicle_drill_crate = None;
                         }
-                        _ => {
-                            section_kicker(ui, "TIPS", &self.palette);
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Click to inspect. Double-click to open file.")
-                                    .small()
-                                    .color(self.palette.text_muted),
-                            );
-                        }
+                        _ => {}
                     }
 
-                    ui.add_space(10.0);
                     ui.separator();
-                    ui.add_space(8.0);
 
-                    if self.overlays.incremental.active {
-                        section_kicker(ui, "INCREMENTAL", &self.palette);
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&self.overlays.incremental.label)
-                                .small()
-                                .strong()
-                                .color(self.palette.accent),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} nodes • depth {}",
-                                self.overlays.incremental.visible_nodes.len(),
-                                self.overlays.incremental.depth_steps
-                            ))
-                            .small()
-                            .color(self.palette.text_secondary),
-                        );
-                        ui.add_space(6.0);
-                        if let Some(sel_id) = self.selected_node
-                            && ui
-                                .add(
-                                    egui::Button::new("+1 Layer (Selected)")
-                                        .min_size(egui::vec2(ui.available_width(), 25.0)),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            let card_w = self.settings.node_density.card_width();
-                            if let Some(g_arc) = &mut self.graph {
-                                let g = Arc::make_mut(g_arc);
-                                let added = self.overlays.incremental.expand_node_one_layer(
-                                    g, sel_id, true, true, card_w,
-                                );
-                                self.camera.fit_subset(
-                                    self.last_canvas_rect,
-                                    g,
-                                    Some(&self.overlays.incremental.visible_nodes),
-                                    card_w,
-                                );
-                                self.show_toast(format!("Expanded +{added} connected nodes"));
-                            }
-                        }
-                        if !self.overlays.incremental.history.is_empty()
-                            && ui
-                                .add(
-                                    egui::Button::new("← Step Back")
-                                        .min_size(egui::vec2(ui.available_width(), 25.0)),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            && self.overlays.incremental.step_back()
-                            && let Some(g) = &self.graph
-                        {
-                            let card_w = self.settings.node_density.card_width();
-                            self.camera.fit_subset(
-                                self.last_canvas_rect,
-                                g,
-                                Some(&self.overlays.incremental.visible_nodes),
-                                card_w,
-                            );
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new("Fit Layer View")
-                                    .min_size(egui::vec2(ui.available_width(), 25.0)),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                            && let Some(g) = &self.graph
-                        {
-                            let card_w = self.settings.node_density.card_width();
-                            self.camera.fit_subset(
-                                self.last_canvas_rect,
-                                g,
-                                Some(&self.overlays.incremental.visible_nodes),
-                                card_w,
-                            );
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Exit Incremental ×")
-                                        .color(self.palette.error),
-                                )
-                                .min_size(egui::vec2(ui.available_width(), 25.0)),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.exit_incremental_mode();
-                        }
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-                    }
-
-                    section_kicker(ui, "ANALYSIS", &self.palette);
-                    ui.add_space(4.0);
-                    if ui
-                        .checkbox(&mut self.settings.deep_analysis, "Deep Analysis")
-                        .on_hover_text(
-                            "Run full syn AST parsing even on large files (up to 4 MB) with 32 MB worker stacks. Click Re-parse to apply.",
-                        )
-                        .changed()
-                    {
-                        let _ = self.settings.save();
-                    }
-                    if ui
+                    // 3. Analysis Dropdown (Deep Analysis + Include Tests + Re-parse)
+                    let analysis_lbl = if self.settings.deep_analysis {
+                        "Analysis (Deep) ▾"
+                    } else {
+                        "Analysis ▾"
+                    };
+                    let analysis_btn = ui
                         .add(
-                            egui::Button::new("Re-parse Project")
-                                .min_size(egui::vec2(ui.available_width(), 25.0)),
+                            egui::Button::new(
+                                RichText::new(analysis_lbl).size(12.0).color(
+                                    if self.settings.deep_analysis {
+                                        self.palette.accent
+                                    } else {
+                                        self.palette.text_primary
+                                    },
+                                ),
+                            )
+                            .fill(if self.settings.deep_analysis {
+                                self.palette.accent_soft
+                            } else {
+                                self.palette.panel_bg
+                            })
+                            .min_size(egui::vec2(0.0, 26.0)),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
+                        .on_hover_text("Configure Deep Analysis and re-parse workspace");
+                    let analysis_popup_id = ui.make_persistent_id("graph_analysis_popup");
+                    if analysis_btn.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(analysis_popup_id));
+                    }
+                    let mut trigger_reparse = false;
+                    egui::popup_below_widget(
+                        ui,
+                        analysis_popup_id,
+                        &analysis_btn,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(235.0);
+                            section_kicker(ui, "PARSER & ANALYSIS", &self.palette);
+                            ui.add_space(4.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.deep_analysis,
+                                    "Deep Analysis (full AST up to 4 MB)",
+                                )
+                                .changed()
+                            {
+                                let _ = self.settings.save();
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.settings.include_tests_and_examples,
+                                    "Include tests/, benches/, examples/",
+                                )
+                                .changed()
+                            {
+                                let _ = self.settings.save();
+                            }
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new("⟳ Re-parse Project")
+                                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                trigger_reparse = true;
+                            }
+                        },
+                    );
+                    if trigger_reparse
                         && let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
                     {
                         self.open_project(root);
                     }
 
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Export ↗").strong())
-                                .min_size(egui::vec2(ui.available_width(), 28.0)),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.export_options.use_dark_theme = self.palette.is_dark;
-                        self.export_modal_open = true;
-                    }
+                    // 4. Right-aligned Export Action
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().interact_size.y = 26.0;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Export ↗")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(self.palette.text_primary),
+                                )
+                                .fill(self.palette.panel_bg)
+                                .stroke(Stroke::new(1.0_f32, self.palette.border_strong))
+                                .min_size(egui::vec2(84.0, 26.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Export architecture diagram as SVG, 2x PNG, or Mermaid")
+                            .clicked()
+                        {
+                            self.export_options.use_dark_theme = self.palette.is_dark;
+                            self.export_modal_open = true;
+                        }
+                    });
                 });
             });
     }
@@ -2881,6 +2830,7 @@ impl eframe::App for RustGraphApp {
         }
 
         self.show_top_bar(ctx);
+        self.show_graph_secondary_bar(ctx);
 
         // Optional bottom Cargo Diagnostics drawer
         if self.show_diag_drawer && !self.show_hub {
@@ -2913,7 +2863,6 @@ impl eframe::App for RustGraphApp {
             if self.active_tab != MainTab::Crates {
                 self.show_left_sidebar(ctx);
             }
-            self.show_graph_tool_rail(ctx);
             self.show_right_inspector(ctx);
         }
 
