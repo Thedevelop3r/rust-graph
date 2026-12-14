@@ -473,6 +473,11 @@ impl AppSettings {
         self.enable_glow = defaults.enable_glow;
         self.reduced_motion = defaults.reduced_motion;
         self.zoom_sensitivity = defaults.zoom_sensitivity;
+        self.sidebar_width = defaults.sidebar_width;
+        self.inspector_width = defaults.inspector_width;
+        self.explorer_sidebar = defaults.explorer_sidebar;
+        self.tool_rail_sidebar = defaults.tool_rail_sidebar;
+        self.inspector_sidebar = defaults.inspector_sidebar;
     }
 }
 

@@ -3,6 +3,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::config::{AppSettings, ThemeMode};
 
+pub fn contrast_on(bg: Color32) -> Color32 {
+    let [r, g, b, _] = bg.to_srgba_unmultiplied();
+    // WCAG relative luminance approximation
+    let lum = 0.299 * (r as f32 / 255.0)
+        + 0.587 * (g as f32 / 255.0)
+        + 0.114 * (b as f32 / 255.0);
+    if lum > 0.56 {
+        Color32::from_rgb(12, 16, 24)
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub fn color_to_hex(c: Color32) -> String {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     if a == 255 {
@@ -144,6 +157,10 @@ pub struct CustomTheme {
 }
 
 impl ThemePalette {
+    pub fn on_accent(&self) -> Color32 {
+        contrast_on(self.accent)
+    }
+
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self::dark(),

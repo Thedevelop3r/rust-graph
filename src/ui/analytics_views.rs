@@ -921,7 +921,7 @@ fn show_dep_matrix_view(
                     Align2::CENTER_CENTER,
                     val.to_string(),
                     FontId::new((10.0 * camera.zoom).clamp(7.0, 13.0), FontFamily::Monospace),
-                    Color32::WHITE,
+                    crate::theme::contrast_on(bg),
                 );
             }
 
@@ -1097,12 +1097,13 @@ fn show_sunburst_view(
         if span > 0.22 {
             let mid_a = angle + span * 0.5 - FRAC_PI_2;
             let lp = center + Vec2::new(mid_a.cos(), mid_a.sin()) * ((r0 + r1) * 0.5);
+            let sector_bg = if is_ring1_hov { palette.accent } else { col };
             painter.text(
                 lp,
                 Align2::CENTER_CENTER,
                 truncate(gname, 12),
                 FontId::new(10.5, FontFamily::Monospace),
-                Color32::WHITE,
+                crate::theme::contrast_on(sector_bg),
             );
         }
         if click_pos.is_some() && is_ring1_hov && state.sunburst_drill_crate.is_none() {
@@ -1292,22 +1293,19 @@ fn show_flame_icicle_view(
             hovering = true;
             tooltip = Some(format!("{name}  •  {} files  •  {loc} LOC ({:.1}%)", ids.len(), (loc as f32 / total_loc as f32) * 100.0));
         }
-        painter.rect_filled(
-            r1,
-            CornerRadius::same(4),
-            if is_hov {
-                palette.accent
-            } else {
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200)
-            },
-        );
+        let bar1_col = if is_hov {
+            palette.accent
+        } else {
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 200)
+        };
+        painter.rect_filled(r1, CornerRadius::same(4), bar1_col);
         if w > 54.0 {
             painter.with_clip_rect(r1.intersect(rect)).text(
                 r1.center(),
                 Align2::CENTER_CENTER,
                 truncate(name, (w / 8.0) as usize),
                 FontId::new(11.0, FontFamily::Monospace),
-                Color32::WHITE,
+                crate::theme::contrast_on(if is_hov { palette.accent } else { col }),
             );
         }
         if click_pos.is_some_and(|p| r1.contains(p)) && state.icicle_drill_crate.is_none() {
@@ -1335,22 +1333,19 @@ fn show_flame_icicle_view(
                 hovering = true;
                 tooltip = Some(format!("{}  •  {} LOC  •  C={}", n.rel_path, n.loc, n.complexity));
             }
-            painter.rect_filled(
-                r2,
-                CornerRadius::same(4),
-                if f_sel || f_hov {
-                    palette.accent
-                } else {
-                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 135)
-                },
-            );
+            let bar2_col = if f_sel || f_hov {
+                palette.accent
+            } else {
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 135)
+            };
+            painter.rect_filled(r2, CornerRadius::same(4), bar2_col);
             if fw > 46.0 {
                 painter.with_clip_rect(r2.intersect(rect)).text(
                     r2.center(),
                     Align2::CENTER_CENTER,
                     truncate(short_filename(&n.rel_path), (fw / 7.5) as usize),
                     FontId::new(10.0, FontFamily::Monospace),
-                    Color32::WHITE,
+                    crate::theme::contrast_on(if f_sel || f_hov { palette.accent } else { col }),
                 );
             }
             if click_pos.is_some_and(|p| r2.contains(p)) {

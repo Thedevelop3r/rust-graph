@@ -48,7 +48,7 @@ pub fn badge_pill(
 
 /// Primary high-emphasis CTA button (Rust orange fill, crisp white text).
 pub fn primary_button(ui: &mut Ui, label: &str, palette: &ThemePalette, min_size: Option<Vec2>) -> Response {
-    let mut btn = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+    let mut btn = egui::Button::new(RichText::new(label).strong().color(palette.on_accent()))
         .fill(palette.accent)
         .stroke(Stroke::NONE);
     if let Some(sz) = min_size {

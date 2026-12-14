@@ -414,7 +414,7 @@ pub fn show_graph_canvas(
         if response.dragged() {
             camera.pan += response.drag_delta();
         }
-        draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+        draw_zoom_controls(ui, rect, camera, graph, None, settings, palette);
         return action;
     }
 
@@ -434,7 +434,7 @@ pub fn show_graph_canvas(
             palette,
         );
         if mode.uses_zoom_controls() {
-            draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+            draw_zoom_controls(ui, rect, camera, graph, None, settings, palette);
         }
         return alt_action.or(action);
     }
@@ -851,7 +851,7 @@ pub fn show_graph_canvas(
             let badge_fg = if node.kind == NodeKind::File {
                 palette.text_secondary
             } else {
-                Color32::WHITE
+                crate::theme::contrast_on(badge_bg)
             };
             card_painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
             card_painter.text(
@@ -980,9 +980,13 @@ pub fn show_graph_canvas(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
-    // Floating minimap & zoom controls
-    draw_minimap(ui, &painter, rect, graph, camera, card_w, palette);
-    draw_zoom_controls(ui, rect, camera, graph, settings, palette);
+    // Floating minimap & zoom controls (incremental-aware!)
+    let active_subset = overlays
+        .incremental
+        .active
+        .then_some(&overlays.incremental.visible_nodes);
+    draw_minimap(ui, &painter, rect, graph, active_subset, camera, card_w, palette);
+    draw_zoom_controls(ui, rect, camera, graph, active_subset, settings, palette);
 
     // Floating Left/Right-Click Context Menu ("Open With" as #1 option!)
     if let Some(menu) = context_menu.clone()
@@ -1212,20 +1216,32 @@ fn draw_pill(
     let h = (18.0 * zoom).clamp(12.0, 24.0);
     let r = Rect::from_min_size(Pos2::new(right_x - approx_w, center_y - h * 0.5), Vec2::new(approx_w, h));
     painter.rect_filled(r, CornerRadius::same(9), bg);
-    painter.text(r.center(), Align2::CENTER_CENTER, text, font, Color32::WHITE);
+    painter.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font,
+        crate::theme::contrast_on(bg),
+    );
     r.min.x - 6.0 * zoom
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_minimap(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
     graph: &ProjectGraph,
+    subset: Option<&HashSet<usize>>,
     camera: &mut CanvasCamera,
     card_w: f32,
     palette: &ThemePalette,
 ) {
-    if graph.nodes.is_empty() || rect.width() < 360.0 || rect.height() < 260.0 {
+    let nodes: Vec<&crate::graph::model::GraphNode> = match subset {
+        Some(set) => graph.nodes.iter().filter(|n| set.contains(&n.id)).collect(),
+        None => graph.nodes.iter().collect(),
+    };
+    if nodes.is_empty() || rect.width() < 360.0 || rect.height() < 260.0 {
         return;
     }
     let map_size = Vec2::new(176.0, 112.0);
@@ -1236,16 +1252,16 @@ fn draw_minimap(
     painter.rect_filled(map_rect, CornerRadius::same(8), palette.panel_bg);
     painter.rect_stroke(map_rect, CornerRadius::same(8), Stroke::new(1.0_f32, palette.border), StrokeKind::Inside);
 
-    let min_x = graph.nodes.iter().map(|n| n.pos.x).fold(f32::INFINITY, f32::min) - 40.0;
-    let min_y = graph.nodes.iter().map(|n| n.pos.y).fold(f32::INFINITY, f32::min) - 40.0;
-    let max_x = graph.nodes.iter().map(|n| n.pos.x + card_w).fold(f32::NEG_INFINITY, f32::max) + 40.0;
-    let max_y = graph.nodes.iter().map(|n| n.pos.y + 140.0).fold(f32::NEG_INFINITY, f32::max) + 40.0;
+    let min_x = nodes.iter().map(|n| n.pos.x).fold(f32::INFINITY, f32::min) - 40.0;
+    let min_y = nodes.iter().map(|n| n.pos.y).fold(f32::INFINITY, f32::min) - 40.0;
+    let max_x = nodes.iter().map(|n| n.pos.x + card_w).fold(f32::NEG_INFINITY, f32::max) + 40.0;
+    let max_y = nodes.iter().map(|n| n.pos.y + 140.0).fold(f32::NEG_INFINITY, f32::max) + 40.0;
     let gw = (max_x - min_x).max(1.0);
     let gh = (max_y - min_y).max(1.0);
 
     // Sample evenly when graph has > 500 nodes so minimap stays < 0.05ms/frame
-    let sample_step = (graph.nodes.len() / 500).max(1);
-    for node in graph.nodes.iter().step_by(sample_step) {
+    let sample_step = (nodes.len() / 500).max(1);
+    for node in nodes.iter().step_by(sample_step) {
         let nx = map_rect.min.x + ((node.pos.x - min_x) / gw) * map_rect.width();
         let ny = map_rect.min.y + ((node.pos.y - min_y) / gh) * map_rect.height();
         let col = if node.kind == NodeKind::Entry {
@@ -1280,6 +1296,7 @@ fn draw_zoom_controls(
     rect: Rect,
     camera: &mut CanvasCamera,
     graph: &ProjectGraph,
+    subset: Option<&HashSet<usize>>,
     settings: &AppSettings,
     palette: &ThemePalette,
 ) {
@@ -1293,15 +1310,15 @@ fn draw_zoom_controls(
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.small_button(" - ").clicked() {
+                        if ui.small_button(" - ").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             camera.zoom = (camera.zoom * 0.85).clamp(0.15, 3.0);
                         }
                         ui.label(format!("{:.0}%", camera.zoom * 100.0));
-                        if ui.small_button(" + ").clicked() {
+                        if ui.small_button(" + ").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             camera.zoom = (camera.zoom * 1.18).clamp(0.15, 3.0);
                         }
-                        if ui.small_button("Fit").clicked() {
-                            camera.fit_graph(rect, graph, settings.node_density.card_width());
+                        if ui.small_button("Fit").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            camera.fit_subset(rect, graph, subset, settings.node_density.card_width());
                         }
                     });
                 });

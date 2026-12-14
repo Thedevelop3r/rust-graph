@@ -104,10 +104,13 @@ pub fn show_command_palette(
         .min_width(640.0)
         .max_width(640.0)
         .show(ctx, |ui| {
+            let inner_w = 616.0;
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut state.query)
                     .hint_text("Search files, functions, structs, crates, traits...")
-                    .desired_width(f32::INFINITY),
+                    .desired_width(inner_w - 4.0),
             );
             resp.request_focus();
 
@@ -116,6 +119,7 @@ pub fn show_command_palette(
                 for &cat in SearchCategory::all() {
                     if ui
                         .selectable_label(state.category == cat, cat.label())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         state.category = cat;
@@ -140,7 +144,7 @@ pub fn show_command_palette(
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_width(inner_w - 18.0);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("[{}]", item.badge))
@@ -148,19 +152,26 @@ pub fn show_command_palette(
                                         .size(11.0)
                                         .color(palette.accent),
                                 );
-                                ui.label(RichText::new(&item.label).strong().monospace());
+                                ui.add(
+                                    egui::Label::new(RichText::new(&item.label).strong().monospace())
+                                        .truncate(),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(&item.detail)
-                                            .small()
-                                            .monospace()
-                                            .color(palette.text_muted),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.detail)
+                                                .small()
+                                                .monospace()
+                                                .color(palette.text_muted),
+                                        )
+                                        .truncate(),
                                     );
                                 });
                             });
                         })
                         .response
-                        .interact(egui::Sense::click());
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if row_resp.clicked() {
                         if let Some(nid) = item.node_id {
                             action = Some(PaletteAction::JumpToNode(nid));
@@ -230,13 +241,21 @@ pub fn show_export_modal(
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let btn = egui::Button::new(
-                        RichText::new("Export Diagram...").strong().color(Color32::WHITE),
+                        RichText::new("Export Diagram...").strong().color(palette.on_accent()),
                     )
                     .fill(palette.accent);
-                    if ui.add(btn).clicked() {
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         action = Some(ExportModalAction::ExportNow);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui
+                        .button("Cancel")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         *open = false;
                     }
                 });
@@ -802,13 +821,14 @@ pub fn show_settings_modal(
 }
 
 fn settings_card(ui: &mut Ui, title: &str, palette: &ThemePalette, add_contents: impl FnOnce(&mut Ui)) {
+    let card_w = (ui.available_width() - 26.0).max(200.0);
     Frame::new()
         .fill(palette.canvas_bg)
         .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(12.0)
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(card_w);
             ui.label(
                 RichText::new(title)
                     .size(10.5)

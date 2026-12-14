@@ -75,11 +75,15 @@ pub fn show_welcome_hub(
                                     let btn = egui::Button::new(
                                         RichText::new("Browse Folder...")
                                             .strong()
-                                            .color(egui::Color32::WHITE),
+                                            .color(palette.on_accent()),
                                     )
                                     .fill(palette.accent)
                                     .min_size(Vec2::new(170.0, 36.0));
-                                    if ui.add(btn).clicked() {
+                                    if ui
+                                        .add(btn)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
                                         action = Some(HubAction::OpenFolderDialog);
                                     }
                                 });
@@ -198,7 +202,11 @@ pub fn show_welcome_hub(
                                             .color(palette.text_primary),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.button("All Settings...").clicked() {
+                                        if ui
+                                            .button("All Settings...")
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             action = Some(HubAction::OpenSettings);
                                         }
                                     });
@@ -214,9 +222,24 @@ pub fn show_welcome_hub(
                                     for &mode in ThemeMode::builtin_modes() {
                                         if ui
                                             .selectable_value(&mut settings.theme_mode, mode, mode.label())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .changed()
                                         {
                                             settings.active_custom_theme = None;
+                                            action = Some(HubAction::SettingsChanged);
+                                        }
+                                    }
+                                    for ct in settings.custom_themes.clone() {
+                                        let is_sel = settings.theme_mode == ThemeMode::Custom
+                                            && settings.active_custom_theme.as_deref()
+                                                == Some(ct.name.as_str());
+                                        if ui
+                                            .selectable_label(is_sel, format!("★ {}", ct.name))
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            settings.theme_mode = ThemeMode::Custom;
+                                            settings.active_custom_theme = Some(ct.name);
                                             action = Some(HubAction::SettingsChanged);
                                         }
                                     }

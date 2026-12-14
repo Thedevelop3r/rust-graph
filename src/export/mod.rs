@@ -64,12 +64,26 @@ fn escape_xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+#[allow(dead_code)]
 pub fn generate_svg(
     graph: &ProjectGraph,
     options: &ExportOptions,
     focus_ids: Option<&HashSet<usize>>,
 ) -> String {
-    let palette = if options.use_dark_theme {
+    generate_svg_with_palette(graph, options, focus_ids, None)
+}
+
+pub fn generate_svg_with_palette(
+    graph: &ProjectGraph,
+    options: &ExportOptions,
+    focus_ids: Option<&HashSet<usize>>,
+    active_palette: Option<&ThemePalette>,
+) -> String {
+    let palette = if let Some(p) = active_palette
+        && p.is_dark == options.use_dark_theme
+    {
+        *p
+    } else if options.use_dark_theme {
         ThemePalette::dark()
     } else {
         ThemePalette::light()
@@ -258,15 +272,26 @@ pub fn generate_mermaid(
     out
 }
 
+#[allow(dead_code)]
 pub fn export_diagram_to_file(
     graph: &ProjectGraph,
     options: &ExportOptions,
     focus_ids: Option<&HashSet<usize>>,
     dest: &Path,
 ) -> Result<()> {
+    export_diagram_to_file_with_palette(graph, options, focus_ids, None, dest)
+}
+
+pub fn export_diagram_to_file_with_palette(
+    graph: &ProjectGraph,
+    options: &ExportOptions,
+    focus_ids: Option<&HashSet<usize>>,
+    active_palette: Option<&ThemePalette>,
+    dest: &Path,
+) -> Result<()> {
     match options.format {
         ExportFormat::Svg => {
-            let svg = generate_svg(graph, options, focus_ids);
+            let svg = generate_svg_with_palette(graph, options, focus_ids, active_palette);
             fs::write(dest, svg).with_context(|| format!("Failed to write SVG to {:?}", dest))?;
         }
         ExportFormat::Mermaid => {
@@ -275,7 +300,7 @@ pub fn export_diagram_to_file(
                 .with_context(|| format!("Failed to write Mermaid to {:?}", dest))?;
         }
         ExportFormat::Png => {
-            let svg_str = generate_svg(graph, options, focus_ids);
+            let svg_str = generate_svg_with_palette(graph, options, focus_ids, active_palette);
             let mut opt = resvg::usvg::Options::default();
             opt.fontdb_mut().load_system_fonts();
             let tree = resvg::usvg::Tree::from_str(&svg_str, &opt)

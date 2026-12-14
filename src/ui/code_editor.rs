@@ -389,7 +389,7 @@ pub fn show_code_editor(
                     }
 
                     let save_label = if tab.is_dirty() {
-                        RichText::new("Save (Ctrl+S)").strong().color(Color32::WHITE)
+                        RichText::new("Save (Ctrl+S)").strong().color(palette.on_accent())
                     } else {
                         RichText::new("Saved").strong().color(palette.success)
                     };

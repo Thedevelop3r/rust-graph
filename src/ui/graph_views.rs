@@ -544,7 +544,7 @@ fn show_containers_view(
             "1 Layer →",
             FontId::new((10.0 * camera.zoom).clamp(7.0, 14.0), FontFamily::Proportional),
             if pill_hov {
-                Color32::WHITE
+                palette.on_accent()
             } else {
                 palette.accent
             },

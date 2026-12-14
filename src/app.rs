@@ -11,7 +11,7 @@ use egui::{Align, CornerRadius, Frame, Key, Layout, RichText, Stroke, Ui};
 
 use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
 use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState};
-use crate::export::{ExportOptions, export_diagram_to_file};
+use crate::export::{ExportOptions, export_diagram_to_file_with_palette};
 use crate::git::{
     FileDiffStats, checkout_branch, compute_diff_rows, create_and_checkout_branch, current_branch,
     delete_local_branch, fetch_and_checkout_pr, git_fetch_all, git_pull_current,
@@ -302,6 +302,18 @@ impl RustGraphApp {
         if !root.exists() {
             self.show_toast(format!("Path does not exist: {}", root.display()));
             return;
+        }
+        let switching_workspace = self.graph.as_ref().is_none_or(|g| g.root != root);
+        if switching_workspace {
+            self.editor_tabs.clear();
+            self.active_editor_idx = 0;
+            self.sidebar_pinned_files.clear();
+            self.sidebar_filter.clear();
+            self.symbols_filter.clear();
+            self.cargo_result = CargoRunResult::default();
+            self.show_diag_drawer = false;
+            self.git_ops_modal = GitOpsModalState::default();
+            self.overlays.alt_views = crate::ui::graph_views::AltViewsState::default();
         }
         self.loading_project = true;
         self.loading_project_name = root
@@ -861,35 +873,40 @@ impl RustGraphApp {
 
                     if let Some(g) = &self.graph {
                         ui.separator();
+                        let short_proj = truncate_toolbar(&g.name, 22);
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(&g.name).monospace().strong().size(12.5))
-                                    .fill(self.palette.elevated_bg),
+                                egui::Button::new(RichText::new(short_proj).monospace().strong().size(12.5))
+                                    .fill(self.palette.elevated_bg)
+                                    .min_size(egui::vec2(0.0, 26.0)),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Switch Project")
+                            .on_hover_text(format!("{} — Click to switch project", g.name))
                             .clicked()
                         {
                             self.show_hub = !self.show_hub;
                         }
 
-                        if let Some(br) = self.git_branch.clone()
-                            && ui
+                        if let Some(br) = self.git_branch.clone() {
+                            let short_br = truncate_toolbar(&br, 20);
+                            if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!("⎇ {br}"))
+                                        RichText::new(format!("⎇ {short_br}"))
                                             .monospace()
                                             .size(11.5)
                                             .color(self.palette.accent),
                                     )
                                     .fill(self.palette.accent_soft)
-                                    .stroke(Stroke::new(0.8_f32, self.palette.accent)),
+                                    .stroke(Stroke::new(0.8_f32, self.palette.accent))
+                                    .min_size(egui::vec2(0.0, 26.0)),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Switch branch, sync, or pull internal & fork PRs")
+                                .on_hover_text(format!("Branch: {br}\nClick to switch branch, sync, or pull PRs"))
                                 .clicked()
-                        {
-                            self.open_git_ops_modal(GitOpsTab::Branches);
+                            {
+                                self.open_git_ops_modal(GitOpsTab::Branches);
+                            }
                         }
 
                         if !self.show_hub {
@@ -2488,10 +2505,10 @@ impl RustGraphApp {
 
                             // Quick actions
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("View Code").clicked() {
+                                if ui.button("View Code").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_editor = Some((node.file_path.clone(), 1));
                                 }
-                                if ui.button("Git History").clicked() {
+                                if ui.button("Git History").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_git = Some(node.rel_path.clone());
                                 }
                                 if ui
@@ -2499,24 +2516,32 @@ impl RustGraphApp {
                                         RichText::new("Go 1 Layer Deep")
                                             .color(self.palette.accent),
                                     )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text("Isolate this file and show only its direct 1-layer connections")
                                     .clicked()
                                 {
                                     isolate_layer_node = Some(node.id);
                                 }
                                 if self.overlays.incremental.active
-                                    && ui.button("+1 Layer").clicked()
+                                    && ui
+                                        .button("+1 Layer")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
                                 {
                                     expand_layer_node = Some(node.id);
                                 }
-                                if ui.button("Blast Radius").clicked() {
+                                if ui.button("Blast Radius").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     focus_node = Some(node.id);
                                 }
                                 if let Some(ide) = self.settings.default_ide()
-                                    && ui.button(format!("Open in {}", ide.name)).clicked() {
-                                        open_ide =
-                                            Some((ide.id.clone(), node.file_path.clone(), 1));
-                                    }
+                                    && ui
+                                        .button(format!("Open in {}", ide.name))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                {
+                                    open_ide =
+                                        Some((ide.id.clone(), node.file_path.clone(), 1));
+                                }
                             });
 
                             ui.add_space(10.0);
@@ -2784,19 +2809,27 @@ impl eframe::App for RustGraphApp {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.settings_modal.open = false;
+            self.settings_modal.draft = None;
+            self.settings_modal.dirty = false;
+            self.settings_modal.fonts_dirty = false;
             self.export_modal_open = false;
+            self.git_ops_modal.open = false;
+            self.theme_builder.open = false;
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Equals)) {
             self.settings.ui_scale = (self.settings.ui_scale + 0.1).clamp(0.75, 2.0);
             self.palette = apply_theme(ctx, &self.settings);
+            let _ = self.settings.save();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Minus)) {
             self.settings.ui_scale = (self.settings.ui_scale - 0.1).clamp(0.75, 2.0);
             self.palette = apply_theme(ctx, &self.settings);
+            let _ = self.settings.save();
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num0)) {
             self.settings.ui_scale = 1.0;
             self.palette = apply_theme(ctx, &self.settings);
+            let _ = self.settings.save();
         }
 
         self.show_top_bar(ctx);
@@ -3383,7 +3416,9 @@ impl eframe::App for RustGraphApp {
                     .set_file_name(&default_name)
                     .save_file()
                 {
-                    let focus_ids: Option<HashSet<usize>> = if self.overlays.blast_radius_active {
+                    let focus_ids: Option<HashSet<usize>> = if self.overlays.incremental.active {
+                        Some(self.overlays.incremental.visible_nodes.clone())
+                    } else if self.overlays.blast_radius_active {
                         self.overlays.blast_radius.as_ref().map(|b| {
                             let mut set = HashSet::new();
                             set.insert(b.center);
@@ -3394,7 +3429,13 @@ impl eframe::App for RustGraphApp {
                     } else {
                         None
                     };
-                    match export_diagram_to_file(g, &self.export_options, focus_ids.as_ref(), &dest)
+                    match export_diagram_to_file_with_palette(
+                        g,
+                        &self.export_options,
+                        focus_ids.as_ref(),
+                        Some(&self.palette),
+                        &dest,
+                    )
                     {
                         Ok(()) => {
                             self.export_modal_open = false;
@@ -3525,6 +3566,16 @@ impl eframe::App for RustGraphApp {
                 self.toast = None;
             }
         }
+    }
+}
+
+fn truncate_toolbar(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
     }
 }
 
