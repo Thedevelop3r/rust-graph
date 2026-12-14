@@ -48,19 +48,18 @@ pub struct SearchResult {
     pub score: i32,
 }
 
-fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    if query.is_empty() {
+fn fuzzy_score_lower(q: &str, candidate: &str) -> Option<i32> {
+    if q.is_empty() {
         return Some(100);
     }
-    let q = query.to_lowercase();
     let c = candidate.to_lowercase();
     if c == q {
         return Some(1000);
     }
-    if c.starts_with(&q) {
+    if c.starts_with(q) {
         return Some(850 - c.len() as i32);
     }
-    if let Some(pos) = c.find(&q) {
+    if let Some(pos) = c.find(q) {
         return Some(650 - pos as i32 * 4 - c.len() as i32);
     }
     // Subsequence match
@@ -91,11 +90,17 @@ pub fn fuzzy_search(
     category: SearchCategory,
     limit: usize,
 ) -> Vec<SearchResult> {
-    let mut results = Vec::new();
+    let q = query.trim().to_lowercase();
+    let empty_q = q.is_empty();
+    let max_candidates = if empty_q { limit } else { (limit * 24).max(256) };
+    let mut results = Vec::with_capacity(limit.min(64));
 
     if matches!(category, SearchCategory::All | SearchCategory::Files) {
         for node in &graph.nodes {
-            if let Some(score) = fuzzy_score(query, &node.rel_path) {
+            if results.len() >= max_candidates {
+                break;
+            }
+            if let Some(score) = fuzzy_score_lower(&q, &node.rel_path) {
                 results.push(SearchResult {
                     label: node.rel_path.clone(),
                     detail: node.module_path.clone(),
@@ -109,9 +114,14 @@ pub fn fuzzy_search(
         }
     }
 
-    if matches!(category, SearchCategory::All | SearchCategory::Crates) {
+    if matches!(category, SearchCategory::All | SearchCategory::Crates)
+        && results.len() < max_candidates
+    {
         for krate in &graph.crates {
-            if let Some(score) = fuzzy_score(query, &krate.name) {
+            if results.len() >= max_candidates {
+                break;
+            }
+            if let Some(score) = fuzzy_score_lower(&q, &krate.name) {
                 results.push(SearchResult {
                     label: krate.name.clone(),
                     detail: format!(
@@ -125,7 +135,7 @@ pub fn fuzzy_search(
                     ),
                     badge: "CRATE",
                     node_id: None,
-                    file_path: if krate.manifest_path.exists() {
+                    file_path: if !krate.manifest_path.as_os_str().is_empty() {
                         Some(krate.manifest_path.clone())
                     } else {
                         None
@@ -137,30 +147,39 @@ pub fn fuzzy_search(
         }
     }
 
-    for node in &graph.nodes {
-        for sym in &node.symbols {
-            let matches_cat = match category {
-                SearchCategory::All => true,
-                SearchCategory::Functions => sym.kind == SymbolKind::Function,
-                SearchCategory::Structs => {
-                    matches!(sym.kind, SymbolKind::Struct | SymbolKind::Enum)
+    if !matches!(category, SearchCategory::Files | SearchCategory::Crates)
+        && results.len() < max_candidates
+    {
+        'sym_outer: for node in &graph.nodes {
+            for sym in &node.symbols {
+                if results.len() >= max_candidates {
+                    break 'sym_outer;
                 }
-                SearchCategory::Traits => matches!(sym.kind, SymbolKind::Trait | SymbolKind::Impl),
-                SearchCategory::Files | SearchCategory::Crates => false,
-            };
-            if !matches_cat {
-                continue;
-            }
-            if let Some(score) = fuzzy_score(query, &sym.name) {
-                results.push(SearchResult {
-                    label: sym.name.clone(),
-                    detail: format!("{} : {}", node.rel_path, sym.line),
-                    badge: sym.kind.badge(),
-                    node_id: Some(node.id),
-                    file_path: Some(node.file_path.clone()),
-                    line: Some(sym.line),
-                    score: score + 20,
-                });
+                let matches_cat = match category {
+                    SearchCategory::All => true,
+                    SearchCategory::Functions => sym.kind == SymbolKind::Function,
+                    SearchCategory::Structs => {
+                        matches!(sym.kind, SymbolKind::Struct | SymbolKind::Enum)
+                    }
+                    SearchCategory::Traits => {
+                        matches!(sym.kind, SymbolKind::Trait | SymbolKind::Impl)
+                    }
+                    SearchCategory::Files | SearchCategory::Crates => false,
+                };
+                if !matches_cat {
+                    continue;
+                }
+                if let Some(score) = fuzzy_score_lower(&q, &sym.name) {
+                    results.push(SearchResult {
+                        label: sym.name.clone(),
+                        detail: format!("{} : {}", node.rel_path, sym.line),
+                        badge: sym.kind.badge(),
+                        node_id: Some(node.id),
+                        file_path: Some(node.file_path.clone()),
+                        line: Some(sym.line),
+                        score: score + 20,
+                    });
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::DiGraph;
@@ -97,20 +97,26 @@ pub fn compute_audit(graph: &ProjectGraph) -> GraphAudit {
 
     let sccs = tarjan_scc(&dg);
     let mut cyclic_nodes = HashSet::new();
+    let mut node_scc_id: HashMap<usize, usize> = HashMap::new();
     let mut cycle_group_count = 0usize;
 
     for comp in sccs {
         if comp.len() > 1 {
+            let group_id = cycle_group_count;
             cycle_group_count += 1;
             for node_idx in comp {
-                cyclic_nodes.insert(dg[node_idx]);
+                let nid = dg[node_idx];
+                cyclic_nodes.insert(nid);
+                node_scc_id.insert(nid, group_id);
             }
         }
     }
 
     let mut cyclic_edges = HashSet::new();
     for e in &graph.edges {
-        if cyclic_nodes.contains(&e.from) && cyclic_nodes.contains(&e.to) {
+        if let (Some(&g_from), Some(&g_to)) = (node_scc_id.get(&e.from), node_scc_id.get(&e.to))
+            && g_from == g_to
+        {
             cyclic_edges.insert((e.from, e.to));
         }
     }

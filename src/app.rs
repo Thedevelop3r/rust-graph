@@ -422,6 +422,7 @@ impl RustGraphApp {
                         self.needs_initial_fit = true;
                     }
 
+                    self.sidebar_pinned_files = ws_state.pinned_files.clone();
                     self.workspace_state = ws_state;
                     self.git_history = GitHistoryState {
                         is_git_repo: job.is_git,
@@ -1802,6 +1803,8 @@ impl RustGraphApp {
             } else {
                 self.sidebar_pinned_files.push(rel);
             }
+            self.workspace_state.pinned_files = self.sidebar_pinned_files.clone();
+            let _ = self.workspace_state.save(&graph.root);
         }
         if let Some(nid) = select_node_id {
             self.selected_node = Some(nid);

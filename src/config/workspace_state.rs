@@ -23,6 +23,7 @@ pub struct WorkspaceState {
     pub camera_pan: Option<[f32; 2]>,
     pub camera_zoom: Option<f32>,
     pub pinned_nodes: HashMap<String, [f32; 2]>,
+    pub pinned_files: Vec<String>,
     pub bookmarks: Vec<CameraBookmark>,
 }
 
@@ -67,7 +68,10 @@ impl WorkspaceState {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
-        fs::rename(&tmp, path)?;
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
         Ok(())
     }
 

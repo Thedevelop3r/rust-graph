@@ -38,8 +38,11 @@ pub fn open_in_ide(ide: &ExternalIdeEntry, file: &Path, line: usize) -> Result<(
     #[cfg(target_os = "windows")]
     {
         if matches!(ext.as_deref(), Some("cmd") | Some("bat")) {
+            use std::os::windows::process::CommandExt;
             let mut cmd = Command::new("cmd");
-            cmd.arg("/C").arg(&ide.executable);
+            cmd.creation_flags(0x0800_0000)
+                .arg("/C")
+                .arg(&ide.executable);
             for a in &args {
                 cmd.arg(a);
             }
