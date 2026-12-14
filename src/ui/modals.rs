@@ -5,7 +5,7 @@ use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, RichText, Stroke, U
 use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
 use crate::config::{
     AppSettings, CanvasGridStyle, DiffViewMode, EdgeStyle, ExternalIdeEntry, LayoutAlgorithm,
-    NodeDensity, ThemeMode,
+    NodeDensity, SidebarFontFamily, ThemeMode,
 };
 use crate::export::{ExportFormat, ExportOptions};
 use crate::graph::{ProjectGraph, SearchCategory, fuzzy_search};
@@ -251,6 +251,7 @@ pub enum SettingsTab {
     #[default]
     Appearance,
     FontsAndScales,
+    Sidebars,
     GraphAndEditor,
     ExternalIdes,
 }
@@ -310,6 +311,7 @@ pub fn show_settings_modal(
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut state.tab, SettingsTab::Appearance, "Appearance");
                 ui.selectable_value(&mut state.tab, SettingsTab::FontsAndScales, "Fonts & Scales");
+                ui.selectable_value(&mut state.tab, SettingsTab::Sidebars, "Sidebars");
                 ui.selectable_value(&mut state.tab, SettingsTab::GraphAndEditor, "Graph & Editor");
                 ui.selectable_value(&mut state.tab, SettingsTab::ExternalIdes, "External IDEs");
             });
@@ -429,6 +431,81 @@ pub fn show_settings_modal(
                             }
                         });
                     });
+                }
+                SettingsTab::Sidebars => {
+                    let mut sidebar_controls =
+                        |ui: &mut Ui,
+                         title: &str,
+                         cfg: &mut crate::config::SidebarStyleSettings,
+                         w_range: std::ops::RangeInclusive<f32>| {
+                            settings_card(ui, title, palette, |ui| {
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.width, w_range)
+                                            .step_by(2.0)
+                                            .suffix(" px")
+                                            .text("Sidebar Width"),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut cfg.font_size, 9.0..=18.0)
+                                            .step_by(0.5)
+                                            .suffix(" pt")
+                                            .text("Font Size"),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Font Style:")
+                                            .small()
+                                            .color(palette.text_secondary),
+                                    );
+                                    for fam in [
+                                        SidebarFontFamily::Proportional,
+                                        SidebarFontFamily::Monospace,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut cfg.font_family,
+                                                fam,
+                                                fam.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            dirty = true;
+                                        }
+                                    }
+                                });
+                            });
+                        };
+
+                    sidebar_controls(
+                        ui,
+                        "PROJECT EXPLORER SIDEBAR (LEFT)",
+                        &mut settings.explorer_sidebar,
+                        190.0..=440.0,
+                    );
+                    ui.add_space(10.0);
+                    sidebar_controls(
+                        ui,
+                        "GRAPH TOOL RAIL SIDEBAR (LEFT)",
+                        &mut settings.tool_rail_sidebar,
+                        130.0..=260.0,
+                    );
+                    ui.add_space(10.0);
+                    sidebar_controls(
+                        ui,
+                        "NODE INSPECTOR SIDEBAR (RIGHT)",
+                        &mut settings.inspector_sidebar,
+                        220.0..=520.0,
+                    );
                 }
                 SettingsTab::GraphAndEditor => {
                     ui.label(RichText::new("Default Layout Algorithm").strong());

@@ -134,6 +134,54 @@ impl DiffViewMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SidebarFontFamily {
+    #[default]
+    Proportional,
+    Monospace,
+}
+
+impl SidebarFontFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proportional => "UI Sans",
+            Self::Monospace => "Monospace",
+        }
+    }
+
+    pub fn egui_family(self) -> egui::FontFamily {
+        match self {
+            Self::Proportional => egui::FontFamily::Proportional,
+            Self::Monospace => egui::FontFamily::Monospace,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarStyleSettings {
+    pub width: f32,
+    pub font_size: f32,
+    pub font_family: SidebarFontFamily,
+}
+
+impl Default for SidebarStyleSettings {
+    fn default() -> Self {
+        Self {
+            width: 255.0,
+            font_size: 12.0,
+            font_family: SidebarFontFamily::Proportional,
+        }
+    }
+}
+
+impl SidebarStyleSettings {
+    pub fn clamp(&mut self, min_w: f32, max_w: f32) {
+        self.width = self.width.clamp(min_w, max_w);
+        self.font_size = self.font_size.clamp(9.0, 18.0);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalIdeEntry {
     pub id: String,
@@ -203,6 +251,9 @@ pub struct AppSettings {
 
     pub sidebar_width: f32,
     pub inspector_width: f32,
+    pub explorer_sidebar: SidebarStyleSettings,
+    pub tool_rail_sidebar: SidebarStyleSettings,
+    pub inspector_sidebar: SidebarStyleSettings,
 
     pub external_ides: Vec<ExternalIdeEntry>,
     pub recent_projects: Vec<RecentProject>,
@@ -246,8 +297,23 @@ impl Default for AppSettings {
             default_diff_mode: DiffViewMode::SideBySide,
             blast_radius_hops: 2,
 
-            sidebar_width: 245.0,
+            sidebar_width: 255.0,
             inspector_width: 300.0,
+            explorer_sidebar: SidebarStyleSettings {
+                width: 255.0,
+                font_size: 11.5,
+                font_family: SidebarFontFamily::Monospace,
+            },
+            tool_rail_sidebar: SidebarStyleSettings {
+                width: 158.0,
+                font_size: 12.0,
+                font_family: SidebarFontFamily::Proportional,
+            },
+            inspector_sidebar: SidebarStyleSettings {
+                width: 300.0,
+                font_size: 12.0,
+                font_family: SidebarFontFamily::Proportional,
+            },
 
             external_ides: Vec::new(),
             recent_projects: Vec::new(),
@@ -318,6 +384,9 @@ impl AppSettings {
         self.blast_radius_hops = self.blast_radius_hops.clamp(1, 4);
         self.sidebar_width = self.sidebar_width.clamp(180.0, 440.0);
         self.inspector_width = self.inspector_width.clamp(220.0, 520.0);
+        self.explorer_sidebar.clamp(190.0, 440.0);
+        self.tool_rail_sidebar.clamp(130.0, 260.0);
+        self.inspector_sidebar.clamp(220.0, 520.0);
     }
 
     pub fn upsert_recent_project(&mut self, entry: RecentProject) {

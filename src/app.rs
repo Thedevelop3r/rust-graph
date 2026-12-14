@@ -148,6 +148,7 @@ pub struct RustGraphApp {
     sidebar_sort_mode: SidebarSortMode,
     sidebar_group_by_crate: bool,
     sidebar_pinned_files: Vec<String>,
+    sidebar_layout_epoch: u64,
     sidebar_force_open: Option<bool>,
     sidebar_reveal_node: Option<usize>,
     sidebar_reveal_dir: Option<String>,
@@ -238,6 +239,7 @@ impl RustGraphApp {
             sidebar_sort_mode: SidebarSortMode::Name,
             sidebar_group_by_crate: false,
             sidebar_pinned_files: Vec::new(),
+            sidebar_layout_epoch: 0,
             sidebar_force_open: None,
             sidebar_reveal_node: None,
             sidebar_reveal_dir: None,
@@ -1117,11 +1119,13 @@ impl RustGraphApp {
         let reveal_node_this_frame = self.sidebar_reveal_node.take();
         let reveal_dir_this_frame = self.sidebar_reveal_dir.take();
 
-        egui::SidePanel::left("project_explorer")
+        let exp_cfg = self.settings.explorer_sidebar.clone();
+        let exp_font = egui::FontId::new(exp_cfg.font_size, exp_cfg.font_family.egui_family());
+        egui::SidePanel::left(format!("project_explorer_{}", self.sidebar_layout_epoch))
             .resizable(true)
-            .default_width(self.settings.sidebar_width.max(248.0))
-            .min_width(210.0)
-            .max_width(400.0)
+            .default_width(exp_cfg.width)
+            .min_width(190.0)
+            .max_width(440.0)
             .frame(
                 Frame::new()
                     .fill(self.palette.panel_bg)
@@ -1129,6 +1133,7 @@ impl RustGraphApp {
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
             .show(ctx, |ui| {
+                apply_sidebar_typography(ui, &exp_cfg);
                 // Strictly bound content width so long paths in mega-repos (like rustc)
                 // can NEVER blow out the sidebar width or create a black gap.
                 let panel_w = ui.available_width();
@@ -1485,7 +1490,7 @@ impl RustGraphApp {
                             };
                             let mut header = egui::CollapsingHeader::new(
                                 RichText::new(header_label)
-                                    .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                                    .font(exp_font.clone())
                                     .strong()
                                     .color(if self.sidebar_group_by_crate {
                                         self.palette.entry_color
@@ -1559,10 +1564,7 @@ impl RustGraphApp {
                                                     .add(
                                                         egui::Button::new(
                                                             RichText::new(format!("{icon} {short}"))
-                                                                .font(egui::FontId::new(
-                                                                    11.5,
-                                                                    egui::FontFamily::Monospace,
-                                                                ))
+                                                                .font(exp_font.clone())
                                                                 .color(text_col),
                                                         )
                                                         .fill(egui::Color32::TRANSPARENT)
@@ -1772,9 +1774,11 @@ impl RustGraphApp {
         if self.active_tab != MainTab::Graph {
             return;
         }
+        let rail_cfg = self.settings.tool_rail_sidebar.clone();
+        let rail_font = egui::FontId::new(rail_cfg.font_size, rail_cfg.font_family.egui_family());
         egui::SidePanel::left("graph_tool_rail")
             .resizable(false)
-            .exact_width(152.0)
+            .exact_width(rail_cfg.width)
             .frame(
                 Frame::new()
                     .fill(self.palette.panel_bg)
@@ -1782,6 +1786,7 @@ impl RustGraphApp {
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
             .show(ctx, |ui| {
+                apply_sidebar_typography(ui, &rail_cfg);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     section_kicker(ui, "GRAPH VIEWS", &self.palette);
                     ui.add_space(4.0);
@@ -1790,7 +1795,7 @@ impl RustGraphApp {
                         let active = self.overlays.view_mode == mode;
                         let btn = egui::Button::new(
                             RichText::new(mode.label())
-                                .size(12.0)
+                                .font(rail_font.clone())
                                 .strong()
                                 .color(if active {
                                     self.palette.accent
@@ -1808,7 +1813,7 @@ impl RustGraphApp {
                         } else {
                             Stroke::NONE
                         })
-                        .min_size(egui::vec2(ui.available_width(), 25.0));
+                        .min_size(egui::vec2(ui.available_width(), (rail_cfg.font_size + 13.0).max(24.0)));
 
                         if ui
                             .add(btn)
@@ -1834,7 +1839,7 @@ impl RustGraphApp {
                         let active = self.overlays.view_mode == mode;
                         let btn = egui::Button::new(
                             RichText::new(mode.label())
-                                .size(12.0)
+                                .font(rail_font.clone())
                                 .strong()
                                 .color(if active {
                                     self.palette.accent
@@ -2210,12 +2215,14 @@ impl RustGraphApp {
         let mut isolate_layer_node: Option<usize> = None;
         let mut expand_layer_node: Option<usize> = None;
 
-        egui::SidePanel::right("node_inspector")
+        let insp_cfg = self.settings.inspector_sidebar.clone();
+        egui::SidePanel::right(format!("node_inspector_{}", self.sidebar_layout_epoch))
             .resizable(true)
-            .default_width(self.settings.inspector_width)
-            .min_width(240.0)
-            .max_width(480.0)
+            .default_width(insp_cfg.width)
+            .min_width(220.0)
+            .max_width(520.0)
             .show(ctx, |ui| {
+                apply_sidebar_typography(ui, &insp_cfg);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     // Audit Summary when audit toggles are active
                     if self.overlays.audit_unsafe
@@ -3343,6 +3350,7 @@ impl eframe::App for RustGraphApp {
             &self.palette,
         ) {
             self.settings.clamp_values();
+            self.sidebar_layout_epoch = self.sidebar_layout_epoch.wrapping_add(1);
             if fonts_changed {
                 apply_fonts(ctx, &self.settings);
             }
@@ -3373,6 +3381,22 @@ impl eframe::App for RustGraphApp {
             }
         }
     }
+}
+
+fn apply_sidebar_typography(ui: &mut Ui, cfg: &crate::config::SidebarStyleSettings) {
+    let fam = cfg.font_family.egui_family();
+    let sz = cfg.font_size;
+    let styles = &mut ui.style_mut().text_styles;
+    styles.insert(egui::TextStyle::Body, egui::FontId::new(sz, fam.clone()));
+    styles.insert(egui::TextStyle::Button, egui::FontId::new(sz, fam.clone()));
+    styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new((sz - 1.5).max(8.5), fam.clone()),
+    );
+    styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::new(sz, egui::FontFamily::Monospace),
+    );
 }
 
 fn stat_tile(ui: &mut Ui, label: &str, value: &str, value_color: egui::Color32, palette: &ThemePalette) {
