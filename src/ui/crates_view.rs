@@ -43,11 +43,17 @@ impl Default for CratesViewState {
 
 pub enum CratesAction {
     OpenManifestInEditor(PathBuf),
-    OpenManifestInIde { ide_id: String, path: PathBuf },
+    OpenManifestInIde {
+        ide_id: String,
+        path: PathBuf,
+    },
     OpenManifestInDefaultIde(PathBuf),
     JumpToCrateOnGraph(String),
     ExploreCrateOneLayer(String),
-    RunCargoForCrate { kind: CargoRunKind, crate_name: String },
+    RunCargoForCrate {
+        kind: CargoRunKind,
+        crate_name: String,
+    },
     ViewManifestGitHistory(PathBuf),
     RevealCrateFolder(PathBuf),
     CopyText(String),
@@ -71,7 +77,9 @@ pub fn show_crates_view(
     // Aggregate per-crate file/LOC/symbol counts from parsed graph nodes
     let mut crate_stats: HashMap<&str, (usize, usize, usize)> = HashMap::new();
     for node in &graph.nodes {
-        let entry = crate_stats.entry(node.crate_name.as_str()).or_insert((0, 0, 0));
+        let entry = crate_stats
+            .entry(node.crate_name.as_str())
+            .or_insert((0, 0, 0));
         entry.0 += 1;
         entry.1 += node.loc;
         entry.2 += node.symbols.len();
@@ -553,7 +561,7 @@ pub fn show_crates_view(
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "{files} Rust files  •  {loc} LOC  •  {syms} symbols"
+                                    "{files} files  •  {loc} LOC  •  {syms} symbols"
                                 ))
                                 .small()
                                 .color(palette.fn_color),
@@ -744,10 +752,11 @@ pub fn show_crates_view(
                                                     ide.name.clone()
                                                 };
                                                 if ui.button(lbl).clicked() {
-                                                    action = Some(CratesAction::OpenManifestInIde {
-                                                        ide_id: ide.id.clone(),
-                                                        path: k.manifest_path.clone(),
-                                                    });
+                                                    action =
+                                                        Some(CratesAction::OpenManifestInIde {
+                                                            ide_id: ide.id.clone(),
+                                                            path: k.manifest_path.clone(),
+                                                        });
                                                     close_menu = true;
                                                     ui.close_menu();
                                                 }
@@ -823,7 +832,9 @@ pub fn show_crates_view(
                                 )));
                                 close_menu = true;
                             }
-                            if k.root_dir.exists() && ui.button("Reveal Crate Folder in Explorer").clicked() {
+                            if k.root_dir.exists()
+                                && ui.button("Reveal Crate Folder in Explorer").clicked()
+                            {
                                 action = Some(CratesAction::RevealCrateFolder(k.root_dir.clone()));
                                 close_menu = true;
                             }

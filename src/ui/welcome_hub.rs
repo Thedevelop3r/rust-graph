@@ -294,7 +294,7 @@ pub fn show_welcome_hub(
                                 }
                                 if ui
                                     .checkbox(&mut settings.deep_analysis, "Deep Analysis (full AST on large files)")
-                                    .on_hover_text("Enable full syn AST parsing even on large Rust files (up to 4 MB)")
+                                    .on_hover_text("Enable full syn AST parsing even on large files (up to 4 MB)")
                                     .changed()
                                 {
                                     action = Some(HubAction::SettingsChanged);

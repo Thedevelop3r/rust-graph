@@ -27,12 +27,10 @@ use crate::parser::workspace::{
     ParseProgress, normalize_project_root, parse_workspace_with_progress,
 };
 use crate::theme::{ThemePalette, apply_fonts, apply_theme};
-use crate::ui::components::{
-    SPACE_SM, badge_pill, nav_tab_button, section_kicker, surface_card,
-};
 use crate::ui::code_editor::{
     EditorAction, EditorTab, EditorUiState, format_file_with_rustfmt, show_code_editor,
 };
+use crate::ui::components::{SPACE_SM, badge_pill, nav_tab_button, section_kicker, surface_card};
 use crate::ui::crates_view::{CratesAction, CratesViewState, show_crates_view};
 use crate::ui::git_history_view::{
     GitHistoryAction, GitHistoryScope, GitHistoryState, show_git_history_view,
@@ -261,7 +259,10 @@ impl RustGraphApp {
             context_menu: None,
             overlays: GraphOverlayState::default(),
             needs_initial_fit: false,
-            last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)),
+            last_canvas_rect: egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            ),
             sidebar_filter: String::new(),
             symbols_filter: String::new(),
             editor_tabs: Vec::new(),
@@ -382,35 +383,35 @@ impl RustGraphApp {
                     deep_analysis,
                     Some(progress),
                 )
-                    .map(|ws| {
-                        let graph = build_project_graph(ws, layout);
-                        let audit = compute_audit(&graph);
-                        let is_git = enable_git && is_git_repo(&graph.root);
-                        let git_branch = if is_git {
-                            current_branch(&graph.root)
-                        } else {
-                            None
-                        };
-                        let git_branches = if is_git {
-                            list_branches(&graph.root)
-                        } else {
-                            Vec::new()
-                        };
-                        let git_heatmap = if is_git {
-                            load_git_heatmap(&graph.root)
-                        } else {
-                            HashMap::new()
-                        };
-                        ParseJobResult {
-                            graph,
-                            audit,
-                            git_branch,
-                            git_branches,
-                            is_git,
-                            git_heatmap,
-                        }
-                    })
-                    .map_err(|e| format!("Failed to parse project: {e}"));
+                .map(|ws| {
+                    let graph = build_project_graph(ws, layout);
+                    let audit = compute_audit(&graph);
+                    let is_git = enable_git && is_git_repo(&graph.root);
+                    let git_branch = if is_git {
+                        current_branch(&graph.root)
+                    } else {
+                        None
+                    };
+                    let git_branches = if is_git {
+                        list_branches(&graph.root)
+                    } else {
+                        Vec::new()
+                    };
+                    let git_heatmap = if is_git {
+                        load_git_heatmap(&graph.root)
+                    } else {
+                        HashMap::new()
+                    };
+                    ParseJobResult {
+                        graph,
+                        audit,
+                        git_branch,
+                        git_branches,
+                        is_git,
+                        git_heatmap,
+                    }
+                })
+                .map_err(|e| format!("Failed to parse project: {e}"));
                 let _ = tx.send(res);
             });
     }
@@ -533,19 +534,22 @@ impl RustGraphApp {
             for tab in &mut self.editor_tabs {
                 if changed_paths.iter().any(|p| p == &tab.path)
                     && let Ok(disk) = fs::read_to_string(&tab.path)
-                        && disk != tab.content {
-                            if tab.is_dirty() {
-                                tab.external_change_detected = true;
-                            } else {
-                                tab.content = disk.clone();
-                                tab.saved_content = disk;
-                            }
-                        }
-            }
-            if self.settings.auto_reload_on_save && !self.loading_project
-                && let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
-                    self.open_project(root);
+                    && disk != tab.content
+                {
+                    if tab.is_dirty() {
+                        tab.external_change_detected = true;
+                    } else {
+                        tab.content = disk.clone();
+                        tab.saved_content = disk;
+                    }
                 }
+            }
+            if self.settings.auto_reload_on_save
+                && !self.loading_project
+                && let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
+            {
+                self.open_project(root);
+            }
         }
     }
 
@@ -763,7 +767,11 @@ impl RustGraphApp {
                         Ok(out) => (
                             true,
                             format!("Switched to branch {branch}"),
-                            if out.is_empty() { format!("Switched to {branch}") } else { out },
+                            if out.is_empty() {
+                                format!("Switched to {branch}")
+                            } else {
+                                out
+                            },
                             true,
                         ),
                         Err(e) => (false, format!("Switch failed: {e}"), e, false),
@@ -774,21 +782,31 @@ impl RustGraphApp {
                         Ok(out) => (
                             true,
                             format!("Created & switched to {name}"),
-                            if out.is_empty() { format!("Created branch {name}") } else { out },
+                            if out.is_empty() {
+                                format!("Created branch {name}")
+                            } else {
+                                out
+                            },
                             true,
                         ),
                         Err(e) => (false, format!("Create branch failed: {e}"), e, false),
                     }
                 }
-                GitOpsAction::DeleteBranch(name) => match delete_local_branch(&root, &name, false) {
-                    Ok(out) => (true, format!("Deleted branch {name}"), out, false),
-                    Err(e) => (false, format!("Delete failed: {e}"), e, false),
-                },
+                GitOpsAction::DeleteBranch(name) => {
+                    match delete_local_branch(&root, &name, false) {
+                        Ok(out) => (true, format!("Deleted branch {name}"), out, false),
+                        Err(e) => (false, format!("Delete failed: {e}"), e, false),
+                    }
+                }
                 GitOpsAction::FetchAll => match git_fetch_all(&root) {
                     Ok(out) => (
                         true,
                         "Fetched all remotes".to_owned(),
-                        if out.is_empty() { "All remotes up to date.".to_owned() } else { out },
+                        if out.is_empty() {
+                            "All remotes up to date.".to_owned()
+                        } else {
+                            out
+                        },
                         false,
                     ),
                     Err(e) => (false, format!("Fetch failed: {e}"), e, false),
@@ -805,7 +823,8 @@ impl RustGraphApp {
                     Ok(out) => (true, "Restored latest stash".to_owned(), out, true),
                     Err(e) => (false, format!("Stash pop failed: {e}"), e, false),
                 },
-                GitOpsAction::StageAllAndCommit(msg) => match git_stage_all_and_commit(&root, &msg) {
+                GitOpsAction::StageAllAndCommit(msg) => match git_stage_all_and_commit(&root, &msg)
+                {
                     Ok(out) => (true, "Committed changes".to_owned(), out, true),
                     Err(e) => (false, format!("Commit failed: {e}"), e, false),
                 },
@@ -899,9 +918,11 @@ impl RustGraphApp {
                         let short_proj = truncate_toolbar(&g.name, 22);
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(short_proj).monospace().strong().size(12.5))
-                                    .fill(self.palette.elevated_bg)
-                                    .min_size(egui::vec2(0.0, 26.0)),
+                                egui::Button::new(
+                                    RichText::new(short_proj).monospace().strong().size(12.5),
+                                )
+                                .fill(self.palette.elevated_bg)
+                                .min_size(egui::vec2(0.0, 26.0)),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(format!("{} — Click to switch project", g.name))
@@ -925,7 +946,9 @@ impl RustGraphApp {
                                     .min_size(egui::vec2(0.0, 26.0)),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(format!("Branch: {br}\nClick to switch branch, sync, or pull PRs"))
+                                .on_hover_text(format!(
+                                    "Branch: {br}\nClick to switch branch, sync, or pull PRs"
+                                ))
                                 .clicked()
                             {
                                 self.open_git_ops_modal(GitOpsTab::Branches);
@@ -968,15 +991,16 @@ impl RustGraphApp {
                             self.settings_modal.open = true;
                         }
 
-                        let theme_label = if self.settings.theme_mode == crate::config::ThemeMode::Custom {
-                            self.settings
-                                .active_custom_theme
-                                .as_deref()
-                                .unwrap_or("Custom")
-                                .to_owned()
-                        } else {
-                            self.settings.theme_mode.label().to_owned()
-                        };
+                        let theme_label =
+                            if self.settings.theme_mode == crate::config::ThemeMode::Custom {
+                                self.settings
+                                    .active_custom_theme
+                                    .as_deref()
+                                    .unwrap_or("Custom")
+                                    .to_owned()
+                            } else {
+                                self.settings.theme_mode.label().to_owned()
+                            };
                         if ui
                             .add(egui::Button::new(theme_label).min_size(egui::vec2(0.0, 26.0)))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1056,7 +1080,10 @@ impl RustGraphApp {
                                             self.run_cargo(CargoRunKind::Test, None);
                                         }
                                         ui.separator();
-                                        ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
+                                        ui.checkbox(
+                                            &mut self.show_diag_drawer,
+                                            "Show Diagnostics Drawer",
+                                        );
                                     },
                                 );
                             }
@@ -1181,9 +1208,19 @@ impl RustGraphApp {
                 let nb = &graph.nodes[b];
                 match sort_mode {
                     SidebarSortMode::Name => na.rel_path.cmp(&nb.rel_path),
-                    SidebarSortMode::Loc => nb.loc.cmp(&na.loc).then_with(|| na.rel_path.cmp(&nb.rel_path)),
-                    SidebarSortMode::Complexity => nb.complexity.cmp(&na.complexity).then_with(|| na.rel_path.cmp(&nb.rel_path)),
-                    SidebarSortMode::Symbols => nb.symbols.len().cmp(&na.symbols.len()).then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                    SidebarSortMode::Loc => nb
+                        .loc
+                        .cmp(&na.loc)
+                        .then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                    SidebarSortMode::Complexity => nb
+                        .complexity
+                        .cmp(&na.complexity)
+                        .then_with(|| na.rel_path.cmp(&nb.rel_path)),
+                    SidebarSortMode::Symbols => nb
+                        .symbols
+                        .len()
+                        .cmp(&na.symbols.len())
+                        .then_with(|| na.rel_path.cmp(&nb.rel_path)),
                 }
             });
         }
@@ -1877,7 +1914,9 @@ impl RustGraphApp {
             let card_w = self.settings.node_density.card_width();
             if let Some(g_arc) = &mut self.graph {
                 let g = Arc::make_mut(g_arc);
-                self.overlays.incremental.focus_node_one_layer(g, nid, card_w);
+                self.overlays
+                    .incremental
+                    .focus_node_one_layer(g, nid, card_w);
                 self.camera.fit_subset(
                     self.last_canvas_rect,
                     g,
@@ -1931,10 +1970,13 @@ impl RustGraphApp {
                     let view_btn = ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("View: {} ▾", self.overlays.view_mode.label()))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(self.palette.accent),
+                                RichText::new(format!(
+                                    "View: {} ▾",
+                                    self.overlays.view_mode.label()
+                                ))
+                                .size(12.0)
+                                .strong()
+                                .color(self.palette.accent),
                             )
                             .fill(self.palette.accent_soft)
                             .stroke(Stroke::new(1.0_f32, self.palette.accent))
@@ -2018,13 +2060,13 @@ impl RustGraphApp {
                             };
                             let ov_btn = ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new(ov_lbl).size(12.0).color(if active_ov_count > 0 {
+                                    egui::Button::new(RichText::new(ov_lbl).size(12.0).color(
+                                        if active_ov_count > 0 {
                                             self.palette.accent
                                         } else {
                                             self.palette.text_primary
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .fill(if active_ov_count > 0 {
                                         self.palette.accent_soft
                                     } else {
@@ -2047,11 +2089,17 @@ impl RustGraphApp {
                                     ui.set_min_width(185.0);
                                     section_kicker(ui, "VISUAL OVERLAYS", &self.palette);
                                     ui.add_space(4.0);
-                                    ui.checkbox(&mut self.overlays.git_heatmap_active, "Git Heatmap");
+                                    ui.checkbox(
+                                        &mut self.overlays.git_heatmap_active,
+                                        "Git Heatmap",
+                                    );
                                     ui.checkbox(&mut self.overlays.audit_unsafe, "unsafe Blocks");
                                     ui.checkbox(&mut self.overlays.audit_complexity, "Complexity");
                                     ui.checkbox(&mut self.overlays.audit_cycles, "Circular Deps");
-                                    ui.checkbox(&mut self.overlays.audit_orphans, "Unused / Orphans");
+                                    ui.checkbox(
+                                        &mut self.overlays.audit_orphans,
+                                        "Unused / Orphans",
+                                    );
                                 },
                             );
 
@@ -2113,7 +2161,9 @@ impl RustGraphApp {
                         }
                         GraphViewMode::Containers => {
                             if ui
-                                .add(egui::Button::new("Expand All").min_size(egui::vec2(0.0, 26.0)))
+                                .add(
+                                    egui::Button::new("Expand All").min_size(egui::vec2(0.0, 26.0)),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                                 && let Some(g) = &self.graph
@@ -2126,7 +2176,10 @@ impl RustGraphApp {
                                 }
                             }
                             if ui
-                                .add(egui::Button::new("Collapse All").min_size(egui::vec2(0.0, 26.0)))
+                                .add(
+                                    egui::Button::new("Collapse All")
+                                        .min_size(egui::vec2(0.0, 26.0)),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -2135,7 +2188,10 @@ impl RustGraphApp {
                         }
                         GraphViewMode::ExecutionStory => {
                             if ui
-                                .add(egui::Button::new("Reset to Entry").min_size(egui::vec2(0.0, 26.0)))
+                                .add(
+                                    egui::Button::new("Reset to Entry")
+                                        .min_size(egui::vec2(0.0, 26.0)),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -2160,7 +2216,10 @@ impl RustGraphApp {
                         GraphViewMode::Sunburst => {
                             if self.overlays.alt_views.sunburst_drill_crate.is_some()
                                 && ui
-                                    .add(egui::Button::new("← Reset Zoom").min_size(egui::vec2(0.0, 26.0)))
+                                    .add(
+                                        egui::Button::new("← Reset Zoom")
+                                            .min_size(egui::vec2(0.0, 26.0)),
+                                    )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                             {
@@ -2192,15 +2251,13 @@ impl RustGraphApp {
                     };
                     let analysis_btn = ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(analysis_lbl).size(12.0).color(
-                                    if self.settings.deep_analysis {
-                                        self.palette.accent
-                                    } else {
-                                        self.palette.text_primary
-                                    },
-                                ),
-                            )
+                            egui::Button::new(RichText::new(analysis_lbl).size(12.0).color(
+                                if self.settings.deep_analysis {
+                                    self.palette.accent
+                                } else {
+                                    self.palette.text_primary
+                                },
+                            ))
                             .fill(if self.settings.deep_analysis {
                                 self.palette.accent_soft
                             } else {
@@ -2639,7 +2696,9 @@ impl RustGraphApp {
             let card_w = self.settings.node_density.card_width();
             if let Some(g_arc) = &mut self.graph {
                 let g = Arc::make_mut(g_arc);
-                self.overlays.incremental.focus_node_one_layer(g, nid, card_w);
+                self.overlays
+                    .incremental
+                    .focus_node_one_layer(g, nid, card_w);
                 self.camera.fit_subset(
                     self.last_canvas_rect,
                     g,
@@ -2774,9 +2833,10 @@ impl eframe::App for RustGraphApp {
         // Handle drag-and-drop folder / Cargo.toml
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(first) = dropped.first()
-            && let Some(path) = &first.path {
-                self.open_project(path.clone());
-            }
+            && let Some(path) = &first.path
+        {
+            self.open_project(path.clone());
+        }
 
         // Global keyboard navigation & accessibility shortcuts
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) && self.graph.is_some() {
@@ -2874,10 +2934,11 @@ impl eframe::App for RustGraphApp {
                     }
                 });
             if let Some((rel, line)) = jump_req
-                && let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
-                    let full = root.join(rel);
-                    self.open_file_in_editor(&full, line);
-                }
+                && let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
+            {
+                let full = root.join(rel);
+                self.open_file_in_editor(&full, line);
+            }
         }
 
         if !self.show_hub && self.graph.is_some() {
@@ -2905,7 +2966,11 @@ impl eframe::App for RustGraphApp {
                                 .show(ui, |ui| {
                                     ui.set_min_width(380.0);
                                     ui.vertical_centered(|ui| {
-                                        ui.add(egui::Spinner::new().size(28.0).color(self.palette.accent));
+                                        ui.add(
+                                            egui::Spinner::new()
+                                                .size(28.0)
+                                                .color(self.palette.accent),
+                                        );
                                         ui.add_space(12.0);
                                         ui.label(
                                             RichText::new(format!(
@@ -2928,18 +2993,23 @@ impl eframe::App for RustGraphApp {
                                             })
                                             .unwrap_or((0, 0));
                                         if total > 0 {
-                                            let frac = (parsed as f32 / total as f32).clamp(0.0, 1.0);
+                                            let frac =
+                                                (parsed as f32 / total as f32).clamp(0.0, 1.0);
                                             ui.add(
                                                 egui::ProgressBar::new(frac)
                                                     .desired_width(320.0)
-                                                    .text(format!("Parsed {parsed} / {total} Rust files"))
+                                                    .text(format!(
+                                                        "Parsed {parsed} / {total} files"
+                                                    ))
                                                     .fill(self.palette.accent),
                                             );
                                         } else {
                                             ui.label(
-                                                RichText::new("Scanning Cargo workspace & crates...")
-                                                    .small()
-                                                    .color(self.palette.text_secondary),
+                                                RichText::new(
+                                                    "Scanning Cargo workspace & crates...",
+                                                )
+                                                .small()
+                                                .color(self.palette.text_secondary),
                                             );
                                         }
                                     });
@@ -2949,9 +3019,7 @@ impl eframe::App for RustGraphApp {
                 }
 
                 if self.show_hub || self.graph.is_none() {
-                    if let Some(hub_act) =
-                        show_welcome_hub(ui, &mut self.settings, &self.palette)
-                    {
+                    if let Some(hub_act) = show_welcome_hub(ui, &mut self.settings, &self.palette) {
                         match hub_act {
                             HubAction::OpenFolderDialog => {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -3278,8 +3346,10 @@ impl eframe::App for RustGraphApp {
                                             Ok(()) => {
                                                 for tab in &mut self.editor_tabs {
                                                     if tab.path == dest {
-                                                        tab.content = self.git_history.new_content.clone();
-                                                        tab.saved_content = self.git_history.new_content.clone();
+                                                        tab.content =
+                                                            self.git_history.new_content.clone();
+                                                        tab.saved_content =
+                                                            self.git_history.new_content.clone();
                                                         tab.external_change_detected = false;
                                                     }
                                                 }
@@ -3433,29 +3503,28 @@ impl eframe::App for RustGraphApp {
 
         // Command Palette Modal
         if let Some(g) = self.graph.clone()
-            && let Some(act) =
-                show_command_palette(ctx, &mut self.palette_state, &g, &self.palette)
-            {
-                match act {
-                    PaletteAction::JumpToNode(nid) => {
-                        self.active_tab = MainTab::Graph;
-                        self.selected_node = Some(nid);
-                        if let Some(n) = g.node_by_id(nid) {
-                            let card_w = self.settings.node_density.card_width();
-                            let center = n.pos + egui::vec2(card_w * 0.5, 65.0);
-                            self.camera.fly_to(self.last_canvas_rect, center, 1.0);
-                        }
+            && let Some(act) = show_command_palette(ctx, &mut self.palette_state, &g, &self.palette)
+        {
+            match act {
+                PaletteAction::JumpToNode(nid) => {
+                    self.active_tab = MainTab::Graph;
+                    self.selected_node = Some(nid);
+                    if let Some(n) = g.node_by_id(nid) {
+                        let card_w = self.settings.node_density.card_width();
+                        let center = n.pos + egui::vec2(card_w * 0.5, 65.0);
+                        self.camera.fly_to(self.last_canvas_rect, center, 1.0);
                     }
-                    PaletteAction::OpenInEditor { path, line } => {
-                        self.open_file_in_editor(&path, line);
-                    }
-                    PaletteAction::OpenInDefaultIde { path, line } => {
-                        if let Some(ide) = self.settings.default_ide().cloned() {
-                            self.launch_ide_by_id(&ide.id, &path, line);
-                        }
+                }
+                PaletteAction::OpenInEditor { path, line } => {
+                    self.open_file_in_editor(&path, line);
+                }
+                PaletteAction::OpenInDefaultIde { path, line } => {
+                    if let Some(ide) = self.settings.default_ide().cloned() {
+                        self.launch_ide_by_id(&ide.id, &path, line);
                     }
                 }
             }
+        }
 
         // Export Diagram Modal
         if let Some(ExportModalAction::ExportNow) = show_export_modal(
@@ -3463,43 +3532,42 @@ impl eframe::App for RustGraphApp {
             &mut self.export_modal_open,
             &mut self.export_options,
             &self.palette,
-        )
-            && let Some(g) = &self.graph {
-                let ext = self.export_options.format.extension();
-                let default_name = format!("{}-architecture.{ext}", g.name);
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_file_name(&default_name)
-                    .save_file()
-                {
-                    let focus_ids: Option<HashSet<usize>> = if self.overlays.incremental.active {
-                        Some(self.overlays.incremental.visible_nodes.clone())
-                    } else if self.overlays.blast_radius_active {
-                        self.overlays.blast_radius.as_ref().map(|b| {
-                            let mut set = HashSet::new();
-                            set.insert(b.center);
-                            set.extend(&b.callers);
-                            set.extend(&b.callees);
-                            set
-                        })
-                    } else {
-                        None
-                    };
-                    match export_diagram_to_file_with_palette(
-                        g,
-                        &self.export_options,
-                        focus_ids.as_ref(),
-                        Some(&self.palette),
-                        &dest,
-                    )
-                    {
-                        Ok(()) => {
-                            self.export_modal_open = false;
-                            self.show_toast(format!("Exported diagram to {}", dest.display()));
-                        }
-                        Err(e) => self.show_toast(format!("Export failed: {e}")),
+        ) && let Some(g) = &self.graph
+        {
+            let ext = self.export_options.format.extension();
+            let default_name = format!("{}-architecture.{ext}", g.name);
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .save_file()
+            {
+                let focus_ids: Option<HashSet<usize>> = if self.overlays.incremental.active {
+                    Some(self.overlays.incremental.visible_nodes.clone())
+                } else if self.overlays.blast_radius_active {
+                    self.overlays.blast_radius.as_ref().map(|b| {
+                        let mut set = HashSet::new();
+                        set.insert(b.center);
+                        set.extend(&b.callers);
+                        set.extend(&b.callees);
+                        set
+                    })
+                } else {
+                    None
+                };
+                match export_diagram_to_file_with_palette(
+                    g,
+                    &self.export_options,
+                    focus_ids.as_ref(),
+                    Some(&self.palette),
+                    &dest,
+                ) {
+                    Ok(()) => {
+                        self.export_modal_open = false;
+                        self.show_toast(format!("Exported diagram to {}", dest.display()));
                     }
+                    Err(e) => self.show_toast(format!("Export failed: {e}")),
                 }
             }
+        }
 
         // Git Operations, Branches & Pull Requests Modal
         if let Some(git_act) = show_git_ops_modal(
@@ -3650,9 +3718,26 @@ fn apply_sidebar_typography(ui: &mut Ui, cfg: &crate::config::SidebarStyleSettin
     );
 }
 
-fn stat_tile(ui: &mut Ui, label: &str, value: &str, value_color: egui::Color32, palette: &ThemePalette) {
+fn stat_tile(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    value_color: egui::Color32,
+    palette: &ThemePalette,
+) {
     surface_card(ui, palette.elevated_bg, palette.border, 6, 7.0, |ui| {
-        ui.label(RichText::new(label).size(9.5).strong().color(palette.text_muted));
-        ui.label(RichText::new(value).size(16.0).strong().monospace().color(value_color));
+        ui.label(
+            RichText::new(label)
+                .size(9.5)
+                .strong()
+                .color(palette.text_muted),
+        );
+        ui.label(
+            RichText::new(value)
+                .size(16.0)
+                .strong()
+                .monospace()
+                .color(value_color),
+        );
     });
 }

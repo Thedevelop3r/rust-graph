@@ -48,9 +48,16 @@ pub fn show_canvas_analytics_view(
         GraphViewMode::AsyncTopology => {
             show_async_topology_view(ui, rect, response, graph, camera, selected_node, palette)
         }
-        GraphViewMode::DepMatrix => {
-            show_dep_matrix_view(ui, rect, response, graph, camera, selected_node, state, palette)
-        }
+        GraphViewMode::DepMatrix => show_dep_matrix_view(
+            ui,
+            rect,
+            response,
+            graph,
+            camera,
+            selected_node,
+            state,
+            palette,
+        ),
         GraphViewMode::Sunburst => {
             show_sunburst_view(ui, rect, response, graph, selected_node, state, palette)
         }
@@ -175,8 +182,16 @@ fn show_sankey_flow_view(
 
     let bar_w = 180.0f32;
     let col_span = 420.0f32;
-    let total_left: f32 = left_buckets.iter().map(|(_, w)| *w as f32).sum::<f32>().max(1.0);
-    let total_right: f32 = right_buckets.iter().map(|(_, w)| *w as f32).sum::<f32>().max(1.0);
+    let total_left: f32 = left_buckets
+        .iter()
+        .map(|(_, w)| *w as f32)
+        .sum::<f32>()
+        .max(1.0);
+    let total_right: f32 = right_buckets
+        .iter()
+        .map(|(_, w)| *w as f32)
+        .sum::<f32>()
+        .max(1.0);
     let chart_h = 560.0f32;
     let gap = 10.0f32;
 
@@ -215,7 +230,10 @@ fn show_sankey_flow_view(
         } else {
             "SOURCE FOLDERS (IMPORTERS)"
         },
-        FontId::new((11.5 * camera.zoom).clamp(8.0, 15.0), FontFamily::Proportional),
+        FontId::new(
+            (11.5 * camera.zoom).clamp(8.0, 15.0),
+            FontFamily::Proportional,
+        ),
         palette.text_muted,
     );
     painter.text(
@@ -226,7 +244,10 @@ fn show_sankey_flow_view(
         } else {
             "TARGET FOLDERS (IMPORTED)"
         },
-        FontId::new((11.5 * camera.zoom).clamp(8.0, 15.0), FontFamily::Proportional),
+        FontId::new(
+            (11.5 * camera.zoom).clamp(8.0, 15.0),
+            FontFamily::Proportional,
+        ),
         palette.text_muted,
     );
 
@@ -355,7 +376,7 @@ fn show_pr_diff_impact_view(
         draw_empty_banner(
             &painter,
             rect,
-            "Working tree has no modified Rust files. Edit a file or switch branches in Git Heatmap to see PR Change Impact.",
+            "Working tree has no modified files. Edit a file or switch branches in Git Heatmap to see PR Change Impact.",
             palette,
         );
         return None;
@@ -431,7 +452,10 @@ fn show_error_flow_view(
         });
         let has_err_fn = n.symbols.iter().any(|s| {
             let ln = s.name.to_lowercase();
-            ln.contains("error") || ln.contains("err") || ln.contains("result") || ln.contains("diag")
+            ln.contains("error")
+                || ln.contains("err")
+                || ln.contains("result")
+                || ln.contains("diag")
         });
         if (has_err_type || lower_path.contains("error") || lower_path.contains("diag"))
             && error_defs.len() < 22
@@ -515,7 +539,8 @@ fn show_async_topology_view(
         if lp.contains("worker") || lp.contains("watcher") || lp.contains("thread") {
             is_spawn = true;
         }
-        if lp.contains("async") || lp.contains("runtime") || lp.contains("net") || lp.contains("io") {
+        if lp.contains("async") || lp.contains("runtime") || lp.contains("net") || lp.contains("io")
+        {
             is_async = true;
         }
         for s in &n.symbols {
@@ -524,7 +549,11 @@ fn show_async_topology_view(
             if sig.contains("async ") || ln.contains("async") || ln.contains("poll") {
                 is_async = true;
             }
-            if ln.contains("spawn") || ln.contains("worker") || ln.contains("thread") || ln.contains("watch") {
+            if ln.contains("spawn")
+                || ln.contains("worker")
+                || ln.contains("thread")
+                || ln.contains("watch")
+            {
                 is_spawn = true;
             }
             if ln.contains("channel")
@@ -618,7 +647,12 @@ fn draw_three_column_flow(
     let columns = [
         (left_title, left_ids, left_col, 40.0f32),
         (mid_title, mid_ids, mid_col, 40.0 + card_w + col_gap),
-        (right_title, right_ids, right_col, 40.0 + 2.0 * (card_w + col_gap)),
+        (
+            right_title,
+            right_ids,
+            right_col,
+            40.0 + 2.0 * (card_w + col_gap),
+        ),
     ];
 
     let mut rects: HashMap<usize, (Rect, Color32)> = HashMap::new();
@@ -628,7 +662,10 @@ fn draw_three_column_flow(
             hp,
             Align2::LEFT_CENTER,
             format!("{title} ({})", ids.len()),
-            FontId::new((11.5 * camera.zoom).clamp(8.0, 15.0), FontFamily::Proportional),
+            FontId::new(
+                (11.5 * camera.zoom).clamp(8.0, 15.0),
+                FontFamily::Proportional,
+            ),
             *col,
         );
         for (i, &nid) in ids.iter().enumerate() {
@@ -661,7 +698,15 @@ fn draw_three_column_flow(
         };
         let dx = (p3.x - p0.x) * 0.4;
         let pts: Vec<Pos2> = (0..=14)
-            .map(|i| cubic_bezier(p0, Pos2::new(p0.x + dx, p0.y), Pos2::new(p3.x - dx, p3.y), p3, i as f32 / 14.0))
+            .map(|i| {
+                cubic_bezier(
+                    p0,
+                    Pos2::new(p0.x + dx, p0.y),
+                    Pos2::new(p3.x - dx, p3.y),
+                    p3,
+                    i as f32 / 14.0,
+                )
+            })
             .collect();
         painter.add(Shape::line(
             pts,
@@ -700,7 +745,10 @@ fn draw_three_column_flow(
         painter.rect_stroke(
             r,
             CornerRadius::same(7),
-            Stroke::new(if is_sel || is_hov { 2.0_f32 } else { 1.1_f32 }, if is_sel { palette.accent } else { col }),
+            Stroke::new(
+                if is_sel || is_hov { 2.0_f32 } else { 1.1_f32 },
+                if is_sel { palette.accent } else { col },
+            ),
             StrokeKind::Inside,
         );
         let cp = painter.with_clip_rect(r.intersect(rect));
@@ -714,7 +762,12 @@ fn draw_three_column_flow(
         cp.text(
             Pos2::new(r.min.x + 12.0 * camera.zoom, r.min.y + 39.0 * camera.zoom),
             Align2::LEFT_CENTER,
-            format!("{} • {} LOC • {} syms", truncate(&n.crate_name, 12), n.loc, n.symbols.len()),
+            format!(
+                "{} • {} LOC • {} syms",
+                truncate(&n.crate_name, 12),
+                n.loc,
+                n.symbols.len()
+            ),
             FontId::new((10.0 * camera.zoom).clamp(7.0, 13.0), FontFamily::Monospace),
             palette.text_muted,
         );
@@ -871,7 +924,10 @@ fn show_dep_matrix_view(
     for r in 0..n {
         for c in 0..n {
             let cell = Rect::from_min_size(
-                Pos2::new(grid_min.x + c as f32 * cell_s, grid_min.y + r as f32 * cell_s),
+                Pos2::new(
+                    grid_min.x + c as f32 * cell_s,
+                    grid_min.y + r as f32 * cell_s,
+                ),
                 Vec2::splat(cell_s - 2.0),
             );
             if !rect.intersects(cell) {
@@ -892,7 +948,12 @@ fn show_dep_matrix_view(
                 } else {
                     palette.accent
                 };
-                Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), (65.0 + t * 185.0) as u8)
+                Color32::from_rgba_unmultiplied(
+                    base.r(),
+                    base.g(),
+                    base.b(),
+                    (65.0 + t * 185.0) as u8,
+                )
             } else if is_hov_cross {
                 palette.accent_soft
             } else {
@@ -944,12 +1005,21 @@ fn show_dep_matrix_view(
             let v = matrix[hr][hc];
             let rev = matrix[hc][hr];
             if v > 0 && rev > 0 {
-                format!("CYCLE: {} → {} ({v}) and back ({rev})", buckets[hr], buckets[hc])
+                format!(
+                    "CYCLE: {} → {} ({v}) and back ({rev})",
+                    buckets[hr], buckets[hc]
+                )
             } else {
                 format!("{} → {} : {} imports", buckets[hr], buckets[hc], v)
             }
         };
-        draw_hover_tooltip(&painter, rect, hover_pos.unwrap_or(rect.center()), &tip, palette);
+        draw_hover_tooltip(
+            &painter,
+            rect,
+            hover_pos.unwrap_or(rect.center()),
+            &tip,
+            palette,
+        );
     }
 
     action
@@ -993,7 +1063,10 @@ fn show_sunburst_view(
             if &n.crate_name != drill {
                 continue;
             }
-            groups.entry(folder_bucket(&n.rel_path)).or_default().push(n.id);
+            groups
+                .entry(folder_bucket(&n.rel_path))
+                .or_default()
+                .push(n.id);
         } else {
             groups.entry(n.crate_name.clone()).or_default().push(n.id);
         }
@@ -1033,10 +1106,7 @@ fn show_sunburst_view(
         r0,
         Stroke::new(if center_hov { 2.0_f32 } else { 1.2_f32 }, palette.accent),
     );
-    let center_label = state
-        .sunburst_drill_crate
-        .as_deref()
-        .unwrap_or(&graph.name);
+    let center_label = state.sunburst_drill_crate.as_deref().unwrap_or(&graph.name);
     painter.text(
         center - Vec2::new(0.0, 8.0),
         Align2::CENTER_CENTER,
@@ -1074,8 +1144,8 @@ fn show_sunburst_view(
             continue;
         }
         let col = bucket_color(gname, palette);
-        let is_ring1_hov = pointer_polar
-            .is_some_and(|(d, a)| d > r0 && d <= r1 && a >= angle && a < angle + span);
+        let is_ring1_hov =
+            pointer_polar.is_some_and(|(d, a)| d > r0 && d <= r1 && a >= angle && a < angle + span);
         if is_ring1_hov {
             hovering = true;
             tooltip = Some(format!("{gname}  •  {} files  •  {g_loc} LOC", ids.len()));
@@ -1112,7 +1182,8 @@ fn show_sunburst_view(
 
         // Outer ring: files inside this group (top 24 by LOC to keep 60fps)
         let mut sorted_ids = ids.clone();
-        sorted_ids.sort_by_key(|&id| std::cmp::Reverse(graph.node_by_id(id).map(|n| n.loc).unwrap_or(0)));
+        sorted_ids
+            .sort_by_key(|&id| std::cmp::Reverse(graph.node_by_id(id).map(|n| n.loc).unwrap_or(0)));
         let mut fa = angle;
         for &nid in sorted_ids.iter().take(24) {
             let Some(n) = graph.node_by_id(nid) else {
@@ -1123,12 +1194,15 @@ fn show_sunburst_view(
                 fa += fspan;
                 continue;
             }
-            let is_f_hov = pointer_polar
-                .is_some_and(|(d, a)| d > r1 && d <= r2 && a >= fa && a < fa + fspan);
+            let is_f_hov =
+                pointer_polar.is_some_and(|(d, a)| d > r1 && d <= r2 && a >= fa && a < fa + fspan);
             let is_sel = *selected_node == Some(nid);
             if is_f_hov {
                 hovering = true;
-                tooltip = Some(format!("{}  •  {} LOC  •  C={}", n.rel_path, n.loc, n.complexity));
+                tooltip = Some(format!(
+                    "{}  •  {} LOC  •  C={}",
+                    n.rel_path, n.loc, n.complexity
+                ));
             }
             let fcol = if is_sel || is_f_hov {
                 palette.accent
@@ -1239,9 +1313,16 @@ fn show_flame_icicle_view(
         StrokeKind::Inside,
     );
     let title = if let Some(c) = &state.icicle_drill_crate {
-        format!("← Workspace / crate::{c}  ({} files • {total_loc} LOC — click to zoom out)", root_nodes.len())
+        format!(
+            "← Workspace / crate::{c}  ({} files • {total_loc} LOC — click to zoom out)",
+            root_nodes.len()
+        )
     } else {
-        format!("Workspace: {}  ({} files • {total_loc} LOC — click any bar to drill down)", graph.name, root_nodes.len())
+        format!(
+            "Workspace: {}  ({} files • {total_loc} LOC — click any bar to drill down)",
+            graph.name,
+            root_nodes.len()
+        )
     };
     painter.text(
         root_rect.center(),
@@ -1291,7 +1372,11 @@ fn show_flame_icicle_view(
         let is_hov = hover_pos.is_some_and(|p| r1.contains(p));
         if is_hov {
             hovering = true;
-            tooltip = Some(format!("{name}  •  {} files  •  {loc} LOC ({:.1}%)", ids.len(), (loc as f32 / total_loc as f32) * 100.0));
+            tooltip = Some(format!(
+                "{name}  •  {} files  •  {loc} LOC ({:.1}%)",
+                ids.len(),
+                (loc as f32 / total_loc as f32) * 100.0
+            ));
         }
         let bar1_col = if is_hov {
             palette.accent
@@ -1314,7 +1399,8 @@ fn show_flame_icicle_view(
 
         // Row 2: Files inside this crate/folder bar
         let mut sorted = ids.clone();
-        sorted.sort_by_key(|&id| std::cmp::Reverse(graph.node_by_id(id).map(|n| n.loc).unwrap_or(0)));
+        sorted
+            .sort_by_key(|&id| std::cmp::Reverse(graph.node_by_id(id).map(|n| n.loc).unwrap_or(0)));
         let mut x2 = x1;
         let y2 = y + bar_h + gap;
         for &nid in sorted.iter().take(24) {
@@ -1331,7 +1417,10 @@ fn show_flame_icicle_view(
             let f_sel = *selected_node == Some(nid);
             if f_hov {
                 hovering = true;
-                tooltip = Some(format!("{}  •  {} LOC  •  C={}", n.rel_path, n.loc, n.complexity));
+                tooltip = Some(format!(
+                    "{}  •  {} LOC  •  C={}",
+                    n.rel_path, n.loc, n.complexity
+                ));
             }
             let bar2_col = if f_sel || f_hov {
                 palette.accent
@@ -1508,7 +1597,14 @@ fn show_code_city_view(
         painter.add(Shape::convex_polygon(
             vec![top_n, top_e, top_s, top_w],
             top_col,
-            Stroke::new(if is_sel { 1.6_f32 } else { 0.6_f32 }, if is_sel { Color32::WHITE } else { palette.canvas_bg }),
+            Stroke::new(
+                if is_sel { 1.6_f32 } else { 0.6_f32 },
+                if is_sel {
+                    Color32::WHITE
+                } else {
+                    palette.canvas_bg
+                },
+            ),
         ));
 
         if click_pos.is_some_and(|p| hit_rect.contains(p)) {
@@ -1573,9 +1669,7 @@ fn show_hotspot_quadrant_view(
         return None;
     }
 
-    let has_git_churn = git_heatmap
-        .values()
-        .any(|s| s.added + s.deleted > 0);
+    let has_git_churn = git_heatmap.values().any(|s| s.added + s.deleted > 0);
     let y_value = |nid: usize| -> usize {
         let n = &graph.nodes[nid];
         if has_git_churn {
@@ -1600,23 +1694,23 @@ fn show_hotspot_quadrant_view(
         .max()
         .unwrap_or(1)
         .max(5) as f32;
-    let max_loc = graph
-        .nodes
-        .iter()
-        .map(|n| n.loc)
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
+    let max_loc = graph.nodes.iter().map(|n| n.loc).max().unwrap_or(1).max(1) as f32;
 
     // Background & Danger Zone (top-right quadrant)
     painter.rect_filled(plot, CornerRadius::same(6), palette.panel_bg);
     let mid_x = plot.center().x;
     let mid_y = plot.center().y;
-    let danger_rect = Rect::from_min_max(Pos2::new(mid_x, plot.min.y), Pos2::new(plot.max.x, mid_y));
+    let danger_rect =
+        Rect::from_min_max(Pos2::new(mid_x, plot.min.y), Pos2::new(plot.max.x, mid_y));
     painter.rect_filled(
         danger_rect,
         CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(palette.error.r(), palette.error.g(), palette.error.b(), 26),
+        Color32::from_rgba_unmultiplied(
+            palette.error.r(),
+            palette.error.g(),
+            palette.error.b(),
+            26,
+        ),
     );
     painter.line_segment(
         [Pos2::new(mid_x, plot.min.y), Pos2::new(mid_x, plot.max.y)],
@@ -1626,7 +1720,12 @@ fn show_hotspot_quadrant_view(
         [Pos2::new(plot.min.x, mid_y), Pos2::new(plot.max.x, mid_y)],
         Stroke::new(1.0_f32, palette.border_strong),
     );
-    painter.rect_stroke(plot, CornerRadius::same(6), Stroke::new(1.2_f32, palette.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        plot,
+        CornerRadius::same(6),
+        Stroke::new(1.2_f32, palette.border),
+        StrokeKind::Inside,
+    );
 
     // Quadrant Labels
     painter.text(
@@ -1698,7 +1797,12 @@ fn show_hotspot_quadrant_view(
         painter.circle_filled(
             pos,
             rad,
-            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), if is_hov || is_sel { 235 } else { 150 }),
+            Color32::from_rgba_unmultiplied(
+                col.r(),
+                col.g(),
+                col.b(),
+                if is_hov || is_sel { 235 } else { 150 },
+            ),
         );
         if is_sel || is_hov {
             painter.circle_stroke(pos, rad + 1.5, Stroke::new(1.8_f32, Color32::WHITE));
@@ -1778,7 +1882,11 @@ fn show_health_ledger_view(
                     ui.horizontal(|ui| {
                         for (title, col_id, w) in headers {
                             let arrow = if state.ledger_sort_col == col_id {
-                                if state.ledger_sort_desc { " ▼" } else { " ▲" }
+                                if state.ledger_sort_desc {
+                                    " ▼"
+                                } else {
+                                    " ▲"
+                                }
                             } else {
                                 ""
                             };
@@ -1786,7 +1894,9 @@ fn show_health_ledger_view(
                                 .add_sized(
                                     Vec2::new(w, 20.0),
                                     egui::Button::new(
-                                        RichText::new(format!("{title}{arrow}")).strong().size(11.5),
+                                        RichText::new(format!("{title}{arrow}"))
+                                            .strong()
+                                            .size(11.5),
                                     )
                                     .frame(false),
                                 )
@@ -1852,7 +1962,9 @@ fn show_health_ledger_view(
 
             rows.sort_by(|a, b| {
                 let ord = match state.ledger_sort_col {
-                    0 => graph.nodes[a.nid].rel_path.cmp(&graph.nodes[b.nid].rel_path),
+                    0 => graph.nodes[a.nid]
+                        .rel_path
+                        .cmp(&graph.nodes[b.nid].rel_path),
                     1 => a.loc.cmp(&b.loc),
                     2 => a.comp.cmp(&b.comp),
                     3 => a.fin.cmp(&b.fin),
@@ -1861,7 +1973,11 @@ fn show_health_ledger_view(
                     6 => a.pub_pct.cmp(&b.pub_pct),
                     _ => a.churn.cmp(&b.churn),
                 };
-                if state.ledger_sort_desc { ord.reverse() } else { ord }
+                if state.ledger_sort_desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
             });
 
             egui::ScrollArea::vertical()
@@ -1913,45 +2029,96 @@ fn show_health_ledger_view(
                                         *selected_node = Some(nid);
                                         action = Some(CanvasAction::SelectNode(nid));
                                     }
-                                    ui.add_sized(Vec2::new(64.0, 18.0), egui::Label::new(RichText::new(loc.to_string()).monospace().size(11.5)));
+                                    ui.add_sized(
+                                        Vec2::new(64.0, 18.0),
+                                        egui::Label::new(
+                                            RichText::new(loc.to_string()).monospace().size(11.5),
+                                        ),
+                                    );
                                     ui.add_sized(
                                         Vec2::new(68.0, 18.0),
                                         egui::Label::new(
                                             RichText::new(comp.to_string())
                                                 .monospace()
                                                 .size(11.5)
-                                                .color(if comp >= 25 { palette.error } else if comp >= 12 { palette.warning } else { palette.text_primary }),
+                                                .color(if comp >= 25 {
+                                                    palette.error
+                                                } else if comp >= 12 {
+                                                    palette.warning
+                                                } else {
+                                                    palette.text_primary
+                                                }),
                                         ),
                                     );
-                                    ui.add_sized(Vec2::new(62.0, 18.0), egui::Label::new(RichText::new(fin.to_string()).monospace().size(11.5)));
-                                    ui.add_sized(Vec2::new(68.0, 18.0), egui::Label::new(RichText::new(fout.to_string()).monospace().size(11.5)));
+                                    ui.add_sized(
+                                        Vec2::new(62.0, 18.0),
+                                        egui::Label::new(
+                                            RichText::new(fin.to_string()).monospace().size(11.5),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        Vec2::new(68.0, 18.0),
+                                        egui::Label::new(
+                                            RichText::new(fout.to_string()).monospace().size(11.5),
+                                        ),
+                                    );
                                     ui.add_sized(
                                         Vec2::new(62.0, 18.0),
                                         egui::Label::new(
                                             RichText::new(uns.to_string())
                                                 .monospace()
                                                 .size(11.5)
-                                                .color(if uns > 0 { palette.error } else { palette.text_muted }),
+                                                .color(if uns > 0 {
+                                                    palette.error
+                                                } else {
+                                                    palette.text_muted
+                                                }),
                                         ),
                                     );
-                                    ui.add_sized(Vec2::new(60.0, 18.0), egui::Label::new(RichText::new(format!("{pub_pct}%")).monospace().size(11.5)));
+                                    ui.add_sized(
+                                        Vec2::new(60.0, 18.0),
+                                        egui::Label::new(
+                                            RichText::new(format!("{pub_pct}%"))
+                                                .monospace()
+                                                .size(11.5),
+                                        ),
+                                    );
                                     ui.add_sized(
                                         Vec2::new(64.0, 18.0),
                                         egui::Label::new(
-                                            RichText::new(if churn > 0 { format!("±{churn}") } else { "—".to_owned() })
-                                                .monospace()
-                                                .size(11.5)
-                                                .color(if churn > 0 { palette.warning } else { palette.text_muted }),
+                                            RichText::new(if churn > 0 {
+                                                format!("±{churn}")
+                                            } else {
+                                                "—".to_owned()
+                                            })
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(
+                                                if churn > 0 {
+                                                    palette.warning
+                                                } else {
+                                                    palette.text_muted
+                                                },
+                                            ),
                                         ),
                                     );
-                                    if ui.small_button("Code").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    if ui
+                                        .small_button("Code")
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
                                         action = Some(CanvasAction::OpenInEditor {
                                             path: n.file_path.clone(),
                                             line: 1,
                                         });
                                     }
-                                    if ui.small_button("1 Layer").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        action = Some(CanvasAction::IncrementalIsolateOneLayer(nid));
+                                    if ui
+                                        .small_button("1 Layer")
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        action =
+                                            Some(CanvasAction::IncrementalIsolateOneLayer(nid));
                                     }
                                 });
                             });
@@ -1994,7 +2161,10 @@ fn show_api_surface_view(
             let mut by_crate: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
             for n in &graph.nodes {
                 if n.symbols.iter().any(|s| s.is_pub) {
-                    by_crate.entry(n.crate_name.as_str()).or_default().push(n.id);
+                    by_crate
+                        .entry(n.crate_name.as_str())
+                        .or_default()
+                        .push(n.id);
                 }
             }
 
@@ -2009,9 +2179,12 @@ fn show_api_surface_view(
                             continue;
                         }
                         egui::CollapsingHeader::new(
-                            RichText::new(format!("crate::{crate_name}  ({} modules with pub API)", node_ids.len()))
-                                .strong()
-                                .color(palette.entry_color),
+                            RichText::new(format!(
+                                "crate::{crate_name}  ({} modules with pub API)",
+                                node_ids.len()
+                            ))
+                            .strong()
+                            .color(palette.entry_color),
                         )
                         .id_salt(("api_crate", crate_name))
                         .default_open(true)
@@ -2035,16 +2208,25 @@ fn show_api_surface_view(
                                     continue;
                                 }
                                 ui.label(
-                                    RichText::new(format!("pub mod {}  ({})", n.module_path, n.rel_path))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(palette.text_secondary),
+                                    RichText::new(format!(
+                                        "pub mod {}  ({})",
+                                        n.module_path, n.rel_path
+                                    ))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(palette.text_secondary),
                                 );
                                 for sym in pub_syms {
                                     shown_syms += 1;
                                     ui.horizontal(|ui| {
                                         ui.add_space(14.0);
-                                        badge_pill(ui, sym.kind.badge(), palette.accent, palette.accent_soft, None);
+                                        badge_pill(
+                                            ui,
+                                            sym.kind.badge(),
+                                            palette.accent,
+                                            palette.accent_soft,
+                                            None,
+                                        );
                                         if ui
                                             .add(
                                                 egui::Label::new(
@@ -2095,7 +2277,13 @@ fn show_dossier_view(
 ) -> Option<CanvasAction> {
     let mut action = None;
     let target_id = selected_node
-        .or_else(|| graph.nodes.iter().find(|n| n.kind == NodeKind::Entry).map(|n| n.id))
+        .or_else(|| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.kind == NodeKind::Entry)
+                .map(|n| n.id)
+        })
         .or_else(|| graph.nodes.first().map(|n| n.id));
 
     let nid = target_id?;
@@ -2103,8 +2291,16 @@ fn show_dossier_view(
     let inc = graph.incoming_edges(nid);
     let out = graph.outgoing_edges(nid);
     let pub_count = n.symbols.iter().filter(|s| s.is_pub).count();
-    let struct_count = n.symbols.iter().filter(|s| matches!(s.kind, SymbolKind::Struct | SymbolKind::Enum)).count();
-    let fn_count = n.symbols.iter().filter(|s| matches!(s.kind, SymbolKind::Function)).count();
+    let struct_count = n
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, SymbolKind::Struct | SymbolKind::Enum))
+        .count();
+    let fn_count = n
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, SymbolKind::Function))
+        .count();
     let in_cycle = audit.cyclic_nodes.contains(&nid);
     let is_orphan = audit.orphan_nodes.contains(&nid);
     let git_stat = git_heatmap.get(&n.rel_path);
@@ -2302,9 +2498,9 @@ fn cubic_bezier(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
 }
 
 fn bucket_color(name: &str, palette: &ThemePalette) -> Color32 {
-    let hash: usize = name
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let hash: usize = name.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
     let swatches = [
         palette.accent,
         palette.crate_color,
@@ -2365,7 +2561,12 @@ fn draw_ring_sector(
 fn draw_empty_banner(painter: &egui::Painter, rect: Rect, msg: &str, palette: &ThemePalette) {
     let card = Rect::from_center_size(rect.center(), Vec2::new(rect.width().min(540.0), 86.0));
     painter.rect_filled(card, CornerRadius::same(10), palette.panel_bg);
-    painter.rect_stroke(card, CornerRadius::same(10), Stroke::new(1.0_f32, palette.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        card,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, palette.border),
+        StrokeKind::Inside,
+    );
     painter.text(
         card.center(),
         Align2::CENTER_CENTER,
@@ -2389,7 +2590,12 @@ fn dossier_stat_tile(
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).size(10.0).strong().color(palette.text_muted));
+            ui.label(
+                RichText::new(label)
+                    .size(10.0)
+                    .strong()
+                    .color(palette.text_muted),
+            );
             ui.label(RichText::new(value).size(18.0).strong().color(val_color));
         });
 }
@@ -2403,11 +2609,18 @@ fn draw_hover_tooltip(
 ) {
     let est_w = (text.chars().count() as f32 * 7.2 + 20.0).clamp(120.0, 440.0);
     let h = 28.0;
-    let x = (pos.x + 14.0).min(bounds.max.x - est_w - 8.0).max(bounds.min.x + 8.0);
+    let x = (pos.x + 14.0)
+        .min(bounds.max.x - est_w - 8.0)
+        .max(bounds.min.x + 8.0);
     let y = (pos.y - 34.0).max(bounds.min.y + 8.0);
     let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(est_w, h));
     painter.rect_filled(r, CornerRadius::same(6), palette.elevated_bg);
-    painter.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0_f32, palette.accent), StrokeKind::Inside);
+    painter.rect_stroke(
+        r,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, palette.accent),
+        StrokeKind::Inside,
+    );
     painter.with_clip_rect(r).text(
         r.center(),
         Align2::CENTER_CENTER,

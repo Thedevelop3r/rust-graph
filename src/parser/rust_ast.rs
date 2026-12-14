@@ -108,9 +108,10 @@ impl<'ast> Visit<'ast> for BodyAnalyzer {
             }
             Expr::Call(ExprCall { func, .. }) => {
                 if let Expr::Path(ep) = func.as_ref()
-                    && let Some(last) = ep.path.segments.last() {
-                        self.calls.insert(last.ident.to_string());
-                    }
+                    && let Some(last) = ep.path.segments.last()
+                {
+                    self.calls.insert(last.ident.to_string());
+                }
             }
             Expr::MethodCall(ExprMethodCall { method, .. }) => {
                 self.calls.insert(method.to_string());
@@ -338,7 +339,7 @@ impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
 
 /// Default file-size threshold for fast linear scanning on large repos (350 KB).
 const FAST_SYN_FILE_BYTES: usize = 350 * 1024;
-/// Deep analysis threshold (4 MB) so even massive Rust files get full `syn` AST parsing.
+/// Deep analysis threshold (4 MB) so even massive files get full `syn` AST parsing.
 const DEEP_SYN_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 #[allow(dead_code)]
@@ -350,7 +351,15 @@ pub fn parse_rust_source(
     is_entry: bool,
     source: &str,
 ) -> ParsedFile {
-    parse_rust_source_with_mode(path, rel_path, crate_name, module_path, is_entry, source, false)
+    parse_rust_source_with_mode(
+        path,
+        rel_path,
+        crate_name,
+        module_path,
+        is_entry,
+        source,
+        false,
+    )
 }
 
 pub fn parse_rust_source_with_mode(
@@ -467,9 +476,10 @@ fn fallback_scan(
 
         if let Some(rest) = stripped.strip_prefix("mod ") {
             if let Some(name) = rest.split([';', '{', ' ']).next()
-                && !name.is_empty() {
-                    mod_decls.push(name.to_owned());
-                }
+                && !name.is_empty()
+            {
+                mod_decls.push(name.to_owned());
+            }
         } else if let Some(rest) = stripped.strip_prefix("use ") {
             let cleaned = rest.trim_end_matches(';').trim();
             if !cleaned.is_empty() {
@@ -481,43 +491,46 @@ fn fallback_scan(
             .or_else(|| stripped.strip_prefix("fn "))
         {
             if let Some(name) = rest.split(['(', '<', ' ']).next()
-                && !name.is_empty() {
-                    symbols.push(ParsedSymbol {
-                        name: name.to_owned(),
-                        kind: SymbolKind::Function,
-                        line: line_no,
-                        is_pub,
-                        signature: format!("fn {name}(...)"),
-                        is_unsafe: stripped.starts_with("unsafe "),
-                        calls: Vec::new(),
-                    });
-                }
+                && !name.is_empty()
+            {
+                symbols.push(ParsedSymbol {
+                    name: name.to_owned(),
+                    kind: SymbolKind::Function,
+                    line: line_no,
+                    is_pub,
+                    signature: format!("fn {name}(...)"),
+                    is_unsafe: stripped.starts_with("unsafe "),
+                    calls: Vec::new(),
+                });
+            }
         } else if let Some(rest) = stripped.strip_prefix("struct ") {
             if let Some(name) = rest.split(['{', '(', '<', ';', ' ']).next()
-                && !name.is_empty() {
-                    symbols.push(ParsedSymbol {
-                        name: name.to_owned(),
-                        kind: SymbolKind::Struct,
-                        line: line_no,
-                        is_pub,
-                        signature: format!("struct {name}"),
-                        is_unsafe: false,
-                        calls: Vec::new(),
-                    });
-                }
+                && !name.is_empty()
+            {
+                symbols.push(ParsedSymbol {
+                    name: name.to_owned(),
+                    kind: SymbolKind::Struct,
+                    line: line_no,
+                    is_pub,
+                    signature: format!("struct {name}"),
+                    is_unsafe: false,
+                    calls: Vec::new(),
+                });
+            }
         } else if let Some(rest) = stripped.strip_prefix("trait ")
             && let Some(name) = rest.split(['{', '<', ':', ' ']).next()
-                && !name.is_empty() {
-                    symbols.push(ParsedSymbol {
-                        name: name.to_owned(),
-                        kind: SymbolKind::Trait,
-                        line: line_no,
-                        is_pub,
-                        signature: format!("trait {name}"),
-                        is_unsafe: false,
-                        calls: Vec::new(),
-                    });
-                }
+            && !name.is_empty()
+        {
+            symbols.push(ParsedSymbol {
+                name: name.to_owned(),
+                kind: SymbolKind::Trait,
+                line: line_no,
+                is_pub,
+                signature: format!("trait {name}"),
+                is_unsafe: false,
+                calls: Vec::new(),
+            });
+        }
     }
 
     ParsedFile {
@@ -644,10 +657,31 @@ mod tests {
     fn sequential_parses_report_exact_one_based_lines() {
         let f1 = "fn a() {}\n\n\nfn b() {}\n";
         let f2 = "// comment\n// comment 2\npub fn target_fn() {}\n";
-        let p1 = parse_rust_source(Path::new("a.rs"), "a.rs".into(), "c".into(), "crate".into(), false, f1);
-        let p2 = parse_rust_source(Path::new("b.rs"), "b.rs".into(), "c".into(), "crate".into(), false, f2);
+        let p1 = parse_rust_source(
+            Path::new("a.rs"),
+            "a.rs".into(),
+            "c".into(),
+            "crate".into(),
+            false,
+            f1,
+        );
+        let p2 = parse_rust_source(
+            Path::new("b.rs"),
+            "b.rs".into(),
+            "c".into(),
+            "crate".into(),
+            false,
+            f2,
+        );
         assert_eq!(p1.symbols.iter().find(|s| s.name == "b").unwrap().line, 4);
-        assert_eq!(p2.symbols.iter().find(|s| s.name == "target_fn").unwrap().line, 3);
+        assert_eq!(
+            p2.symbols
+                .iter()
+                .find(|s| s.name == "target_fn")
+                .unwrap()
+                .line,
+            3
+        );
     }
 
     #[test]
