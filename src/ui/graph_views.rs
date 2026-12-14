@@ -371,8 +371,23 @@ fn show_containers_view(
         );
 
         let cp = painter.with_clip_rect(crect.intersect(rect));
+        // Small "1 Layer →" action pill in top-right of crate header for incremental exploration
+        let pill_w = (70.0 * camera.zoom).clamp(44.0, 96.0);
+        let pill_h = (20.0 * camera.zoom).clamp(14.0, 26.0);
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(
+                header_rect.max.x - pill_w - 8.0 * camera.zoom,
+                header_rect.center().y - pill_h * 0.5,
+            ),
+            Vec2::new(pill_w, pill_h),
+        );
+        let title_clip = Rect::from_min_max(
+            header_rect.min,
+            Pos2::new((pill_rect.min.x - 4.0).max(header_rect.min.x), header_rect.max.y),
+        )
+        .intersect(rect);
         let toggle_glyph = if expanded { "▼" } else { "▶" };
-        cp.text(
+        painter.with_clip_rect(title_clip).text(
             Pos2::new(crect.min.x + 12.0 * camera.zoom, header_rect.center().y),
             Align2::LEFT_CENTER,
             format!("{toggle_glyph}  {cname}"),
@@ -390,14 +405,46 @@ fn show_containers_view(
             palette.text_secondary,
         );
 
-        // Click header (or collapsed card) to expand/collapse
+        let pill_hov = hover_pos.is_some_and(|p| pill_rect.contains(p));
+        cp.rect_filled(
+            pill_rect,
+            CornerRadius::same(4),
+            if pill_hov {
+                palette.accent
+            } else {
+                palette.accent_soft
+            },
+        );
+        cp.rect_stroke(
+            pill_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, palette.accent),
+            StrokeKind::Inside,
+        );
+        cp.text(
+            pill_rect.center(),
+            Align2::CENTER_CENTER,
+            "1 Layer →",
+            FontId::new((10.0 * camera.zoom).clamp(7.0, 14.0), FontFamily::Proportional),
+            if pill_hov {
+                Color32::WHITE
+            } else {
+                palette.accent
+            },
+        );
+
+        // Click "1 Layer →" pill to isolate crate incrementally; otherwise click header/card to expand/collapse
         if let Some(pos) = click_pos {
-            let toggle_area = if expanded { header_rect } else { crect };
-            if toggle_area.contains(pos) {
-                if expanded {
-                    state.expanded_crates.remove(cname);
-                } else {
-                    state.expanded_crates.insert(cname.clone());
+            if pill_rect.contains(pos) {
+                action = Some(CanvasAction::IncrementalExploreCrate(cname.clone()));
+            } else {
+                let toggle_area = if expanded { header_rect } else { crect };
+                if toggle_area.contains(pos) {
+                    if expanded {
+                        state.expanded_crates.remove(cname);
+                    } else {
+                        state.expanded_crates.insert(cname.clone());
+                    }
                 }
             }
         }

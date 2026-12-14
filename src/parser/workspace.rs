@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use cargo_metadata::{DependencyKind, MetadataCommand};
 use walkdir::WalkDir;
 
-use super::rust_ast::parse_rust_source;
+use super::rust_ast::parse_rust_source_with_mode;
 use super::{CrateDep, CrateInfo, DepKind, ParsedFile, ParsedWorkspace};
 
 #[derive(Debug, Default)]
@@ -28,12 +28,13 @@ pub fn normalize_project_root(input: &Path) -> PathBuf {
 
 #[allow(dead_code)]
 pub fn parse_workspace(input_path: &Path) -> Result<ParsedWorkspace> {
-    parse_workspace_with_progress(input_path, false, None)
+    parse_workspace_with_progress(input_path, false, false, None)
 }
 
 pub fn parse_workspace_with_progress(
     input_path: &Path,
     include_tests_and_examples: bool,
+    deep_analysis: bool,
     progress: Option<Arc<ParseProgress>>,
 ) -> Result<ParsedWorkspace> {
     let root = normalize_project_root(input_path);
@@ -142,7 +143,11 @@ pub fn parse_workspace_with_progress(
 
         let builder = thread::Builder::new()
             .name("rust-ast-worker".to_owned())
-            .stack_size(16 * 1024 * 1024);
+            .stack_size(if deep_analysis {
+                32 * 1024 * 1024
+            } else {
+                16 * 1024 * 1024
+            });
 
         let handle = builder.spawn(move || {
             let mut local_files = Vec::with_capacity(chunk_vec.len());
@@ -174,13 +179,14 @@ pub fn parse_workspace_with_progress(
 
                     let module_path = compute_module_path(&crate_rel);
 
-                    local_files.push(parse_rust_source(
+                    local_files.push(parse_rust_source_with_mode(
                         &path,
                         rel_path,
                         crate_name,
                         module_path,
                         is_entry,
                         &source,
+                        deep_analysis,
                     ));
                 }
                 if let Some(ref p) = prog_c {

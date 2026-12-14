@@ -46,6 +46,7 @@ pub enum CratesAction {
     OpenManifestInIde { ide_id: String, path: PathBuf },
     OpenManifestInDefaultIde(PathBuf),
     JumpToCrateOnGraph(String),
+    ExploreCrateOneLayer(String),
     RunCargoForCrate { kind: CargoRunKind, crate_name: String },
     ViewManifestGitHistory(PathBuf),
     RevealCrateFolder(PathBuf),
@@ -549,6 +550,19 @@ pub fn show_crates_view(
                                 if ui.button("Show on Graph").clicked() {
                                     action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
                                 }
+                                if ui
+                                    .button(
+                                        RichText::new("Go 1 Layer Deep →")
+                                            .color(palette.accent),
+                                    )
+                                    .on_hover_text(
+                                        "Isolate this crate on the Architecture Graph and show only its 1-layer connections",
+                                    )
+                                    .clicked()
+                                {
+                                    action =
+                                        Some(CratesAction::ExploreCrateOneLayer(k.name.clone()));
+                                }
                             });
                         } else if let Some((_, feats)) = dep_meta.get(k.name.as_str())
                             && !feats.is_empty()
@@ -737,6 +751,17 @@ pub fn show_crates_view(
                                 ui.separator();
                             }
 
+                            if ui
+                                .button(
+                                    RichText::new("Go 1 Layer Deep (Incremental) →")
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .clicked()
+                            {
+                                action = Some(CratesAction::ExploreCrateOneLayer(k.name.clone()));
+                                close_menu = true;
+                            }
                             if ui.button("Focus Crate on Architecture Graph").clicked() {
                                 action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
                                 close_menu = true;

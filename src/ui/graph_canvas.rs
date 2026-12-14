@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use egui::{
@@ -14,9 +14,189 @@ use crate::theme::ThemePalette;
 use crate::ui::graph_views::{AltViewsState, GraphViewMode, show_alt_graph_view};
 
 #[derive(Debug, Clone, Default)]
+pub struct IncrementalExplorerState {
+    pub active: bool,
+    pub visible_nodes: HashSet<usize>,
+    pub history: Vec<HashSet<usize>>,
+    pub center_node: Option<usize>,
+    pub depth_steps: usize,
+    pub label: String,
+}
+
+impl IncrementalExplorerState {
+    /// Replaces everything on canvas with `node_id` + its direct 1-layer connections
+    /// and arranges callers (left), selected node (center), and callees (right).
+    pub fn focus_node_one_layer(
+        &mut self,
+        graph: &mut ProjectGraph,
+        node_id: usize,
+        card_w: f32,
+    ) {
+        if self.active && !self.visible_nodes.is_empty() {
+            self.history.push(self.visible_nodes.clone());
+            if self.history.len() > 25 {
+                self.history.remove(0);
+            }
+        }
+        let callers: Vec<usize> = graph
+            .incoming_edges(node_id)
+            .into_iter()
+            .map(|e| e.from)
+            .filter(|&id| id != node_id)
+            .take(24)
+            .collect();
+        let callees: Vec<usize> = graph
+            .outgoing_edges(node_id)
+            .into_iter()
+            .map(|e| e.to)
+            .filter(|&id| id != node_id && !callers.contains(&id))
+            .take(24)
+            .collect();
+
+        let mut vis = HashSet::new();
+        vis.insert(node_id);
+        vis.extend(&callers);
+        vis.extend(&callees);
+
+        // Clean local 3-column layout: Callers | Center | Callees
+        let col_gap = card_w + 130.0;
+        let row_gap = 195.0;
+        if let Some(center) = graph.nodes.get_mut(node_id) {
+            center.pos = Pos2::new(0.0, 0.0);
+        }
+        let caller_start_y = -((callers.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
+        for (i, &cid) in callers.iter().enumerate() {
+            if let Some(n) = graph.nodes.get_mut(cid) {
+                n.pos = Pos2::new(-col_gap, caller_start_y + i as f32 * row_gap);
+            }
+        }
+        let callee_start_y = -((callees.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
+        for (i, &tid) in callees.iter().enumerate() {
+            if let Some(n) = graph.nodes.get_mut(tid) {
+                n.pos = Pos2::new(col_gap, callee_start_y + i as f32 * row_gap);
+            }
+        }
+
+        self.active = true;
+        self.visible_nodes = vis;
+        self.center_node = Some(node_id);
+        self.depth_steps = 1;
+        self.label = graph
+            .node_by_id(node_id)
+            .map(|n| n.rel_path.clone())
+            .unwrap_or_else(|| format!("Node #{node_id}"));
+    }
+
+    /// Isolates a crate's entry/root file(s) and expands 1 layer of direct connections.
+    pub fn focus_crate_one_layer(
+        &mut self,
+        graph: &mut ProjectGraph,
+        crate_name: &str,
+        card_w: f32,
+    ) -> Option<usize> {
+        let entry_id = graph
+            .nodes
+            .iter()
+            .find(|n| n.crate_name == crate_name && n.kind == NodeKind::Entry)
+            .or_else(|| graph.nodes.iter().find(|n| n.crate_name == crate_name))
+            .map(|n| n.id)?;
+        self.focus_node_one_layer(graph, entry_id, card_w);
+        self.label = format!("crate::{crate_name}");
+        Some(entry_id)
+    }
+
+    /// Expands `node_id` by +1 layer while keeping existing visible nodes on canvas.
+    pub fn expand_node_one_layer(
+        &mut self,
+        graph: &mut ProjectGraph,
+        node_id: usize,
+        include_in: bool,
+        include_out: bool,
+        card_w: f32,
+    ) -> usize {
+        if !self.active {
+            self.focus_node_one_layer(graph, node_id, card_w);
+            return self.visible_nodes.len().saturating_sub(1);
+        }
+        self.history.push(self.visible_nodes.clone());
+        if self.history.len() > 25 {
+            self.history.remove(0);
+        }
+
+        let base_pos = graph
+            .node_by_id(node_id)
+            .map(|n| n.pos)
+            .unwrap_or(Pos2::ZERO);
+        let col_gap = card_w + 130.0;
+        let row_gap = 195.0;
+
+        let mut new_in = Vec::new();
+        if include_in {
+            for e in graph.incoming_edges(node_id) {
+                if !self.visible_nodes.contains(&e.from) && new_in.len() < 20 {
+                    new_in.push(e.from);
+                }
+            }
+        }
+        let mut new_out = Vec::new();
+        if include_out {
+            for e in graph.outgoing_edges(node_id) {
+                if !self.visible_nodes.contains(&e.to)
+                    && !new_in.contains(&e.to)
+                    && new_out.len() < 20
+                {
+                    new_out.push(e.to);
+                }
+            }
+        }
+
+        let start_in_y = base_pos.y - ((new_in.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
+        for (i, &nid) in new_in.iter().enumerate() {
+            if let Some(n) = graph.nodes.get_mut(nid) {
+                n.pos = Pos2::new(base_pos.x - col_gap, start_in_y + i as f32 * row_gap);
+            }
+            self.visible_nodes.insert(nid);
+        }
+        let start_out_y = base_pos.y - ((new_out.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
+        for (i, &nid) in new_out.iter().enumerate() {
+            if let Some(n) = graph.nodes.get_mut(nid) {
+                n.pos = Pos2::new(base_pos.x + col_gap, start_out_y + i as f32 * row_gap);
+            }
+            self.visible_nodes.insert(nid);
+        }
+
+        let added = new_in.len() + new_out.len();
+        if added > 0 {
+            self.depth_steps += 1;
+        }
+        added
+    }
+
+    pub fn step_back(&mut self) -> bool {
+        if let Some(prev) = self.history.pop() {
+            self.visible_nodes = prev;
+            self.depth_steps = self.depth_steps.saturating_sub(1).max(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn exit(&mut self) {
+        self.active = false;
+        self.visible_nodes.clear();
+        self.history.clear();
+        self.center_node = None;
+        self.depth_steps = 0;
+        self.label.clear();
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GraphOverlayState {
     pub view_mode: GraphViewMode,
     pub alt_views: AltViewsState,
+    pub incremental: IncrementalExplorerState,
     pub blast_radius_active: bool,
     pub blast_radius: Option<BlastRadius>,
     pub git_heatmap_active: bool,
@@ -70,21 +250,37 @@ impl CanvasCamera {
     }
 
     pub fn fit_graph(&mut self, canvas_rect: Rect, graph: &ProjectGraph, card_w: f32) {
-        if graph.nodes.is_empty() {
+        self.fit_subset(canvas_rect, graph, None, card_w);
+    }
+
+    pub fn fit_subset(
+        &mut self,
+        canvas_rect: Rect,
+        graph: &ProjectGraph,
+        subset: Option<&HashSet<usize>>,
+        card_w: f32,
+    ) {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut count = 0usize;
+
+        for n in &graph.nodes {
+            if let Some(s) = subset
+                && !s.contains(&n.id)
+            {
+                continue;
+            }
+            min_x = min_x.min(n.pos.x);
+            min_y = min_y.min(n.pos.y);
+            max_x = max_x.max(n.pos.x + card_w);
+            max_y = max_y.max(n.pos.y + 150.0);
+            count += 1;
+        }
+        if count == 0 {
             return;
         }
-        let min_x = graph.nodes.iter().map(|n| n.pos.x).fold(f32::INFINITY, f32::min);
-        let min_y = graph.nodes.iter().map(|n| n.pos.y).fold(f32::INFINITY, f32::min);
-        let max_x = graph
-            .nodes
-            .iter()
-            .map(|n| n.pos.x + card_w)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let max_y = graph
-            .nodes
-            .iter()
-            .map(|n| n.pos.y + 150.0)
-            .fold(f32::NEG_INFINITY, f32::max);
 
         let gw = (max_x - min_x).max(200.0);
         let gh = (max_y - min_y).max(200.0);
@@ -142,6 +338,9 @@ pub enum CanvasAction {
     OpenInIde { ide_id: String, path: PathBuf, line: usize },
     OpenInEditor { path: PathBuf, line: usize },
     FocusBlastRadius(usize),
+    IncrementalIsolateOneLayer(usize),
+    IncrementalExpandOneLayer(usize),
+    IncrementalExploreCrate(String),
     ViewGitHistory(String),
     CopyPath(String),
     RevealInExplorer(PathBuf),
@@ -247,7 +446,11 @@ pub fn show_graph_canvas(
 
     let mut node_rects: Vec<(usize, Rect)> = Vec::new();
     let mut rect_map: HashMap<usize, Rect> = HashMap::new();
+    let inc_active = overlays.incremental.active;
     for node in &graph.nodes {
+        if inc_active && !overlays.incremental.visible_nodes.contains(&node.id) {
+            continue;
+        }
         let is_focused = *selected_node == Some(node.id) || *dragging_node == Some(node.id);
         if !is_focused
             && (node.pos.x < world_min.x
@@ -828,6 +1031,28 @@ pub fn show_graph_canvas(
                                 });
                                 close_menu = true;
                             }
+                            ui.separator();
+                            if ui
+                                .button(
+                                    egui::RichText::new("Go 1 Layer Deep (Isolate)")
+                                        .strong()
+                                        .color(palette.fn_color),
+                                )
+                                .on_hover_text("Hide everything else and show only this node + its 1-layer connections")
+                                .clicked()
+                            {
+                                action = Some(CanvasAction::IncrementalIsolateOneLayer(node.id));
+                                close_menu = true;
+                            }
+                            if overlays.incremental.active
+                                && ui
+                                    .button("Expand +1 Layer (Keep Current)")
+                                    .on_hover_text("Add this node's 1-layer connections onto the current canvas")
+                                    .clicked()
+                            {
+                                action = Some(CanvasAction::IncrementalExpandOneLayer(node.id));
+                                close_menu = true;
+                            }
                             if ui.button("Focus Blast Radius").clicked() {
                                 action = Some(CanvasAction::FocusBlastRadius(node.id));
                                 close_menu = true;
@@ -1155,5 +1380,102 @@ fn truncate(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::model::{GraphEdge, GraphNode};
+
+    fn make_chain_graph() -> ProjectGraph {
+        let nodes: Vec<GraphNode> = (0..4)
+            .map(|id| GraphNode {
+                id,
+                title: format!("n{id}.rs"),
+                subtitle: String::new(),
+                kind: if id == 0 {
+                    NodeKind::Entry
+                } else {
+                    NodeKind::Module
+                },
+                crate_name: if id < 2 { "crate_a" } else { "crate_b" }.to_owned(),
+                module_path: format!("m{id}"),
+                file_path: PathBuf::from(format!("src/n{id}.rs")),
+                rel_path: format!("src/n{id}.rs"),
+                loc: 10,
+                complexity: 1,
+                unsafe_count: 0,
+                symbols: Vec::new(),
+                parse_error: None,
+                pos: Pos2::ZERO,
+                pinned: false,
+            })
+            .collect();
+        let edges = vec![
+            GraphEdge {
+                from: 0,
+                to: 1,
+                kind: EdgeKind::ModuleDecl,
+                label: None,
+            },
+            GraphEdge {
+                from: 1,
+                to: 2,
+                kind: EdgeKind::Import,
+                label: None,
+            },
+            GraphEdge {
+                from: 2,
+                to: 3,
+                kind: EdgeKind::Import,
+                label: None,
+            },
+        ];
+        let mut g = ProjectGraph {
+            root: PathBuf::from("."),
+            name: "demo".to_owned(),
+            nodes,
+            edges,
+            incoming_adj: Vec::new(),
+            outgoing_adj: Vec::new(),
+            crates: Vec::new(),
+            trait_impls: Vec::new(),
+            path_to_node: HashMap::new(),
+            rel_to_node: HashMap::new(),
+        };
+        g.rebuild_adjacency();
+        g
+    }
+
+    #[test]
+    fn incremental_explorer_isolates_expands_and_steps_back() {
+        let mut g = make_chain_graph();
+        let mut inc = IncrementalExplorerState::default();
+
+        // Focus node 1 -> isolates {0, 1, 2}, excluding node 3
+        inc.focus_node_one_layer(&mut g, 1, 240.0);
+        assert!(inc.active);
+        assert_eq!(inc.visible_nodes.len(), 3);
+        assert!(inc.visible_nodes.contains(&0));
+        assert!(inc.visible_nodes.contains(&1));
+        assert!(inc.visible_nodes.contains(&2));
+        assert!(!inc.visible_nodes.contains(&3));
+
+        // Expand +1 layer from node 2 -> adds node 3
+        let added = inc.expand_node_one_layer(&mut g, 2, true, true, 240.0);
+        assert_eq!(added, 1);
+        assert!(inc.visible_nodes.contains(&3));
+        assert_eq!(inc.depth_steps, 2);
+
+        // Step back -> returns to {0, 1, 2}
+        assert!(inc.step_back());
+        assert_eq!(inc.visible_nodes.len(), 3);
+        assert!(!inc.visible_nodes.contains(&3));
+
+        // Exit -> clears incremental state
+        inc.exit();
+        assert!(!inc.active);
+        assert!(inc.visible_nodes.is_empty());
     }
 }

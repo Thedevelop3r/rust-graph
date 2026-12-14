@@ -229,6 +229,7 @@ impl RustGraphApp {
         self.context_menu = None;
         self.overlays.blast_radius_active = false;
         self.overlays.blast_radius = None;
+        self.overlays.incremental.exit();
 
         // Restart file watcher
         self._watcher = ProjectWatcher::start(
@@ -242,14 +243,24 @@ impl RustGraphApp {
         let layout = self.settings.default_layout;
         let enable_git = self.settings.enable_git_indexing;
         let include_tests = self.settings.include_tests_and_examples;
+        let deep_analysis = self.settings.deep_analysis;
 
-        // Use 16MB stack so deep ASTs / large workspaces never overflow Windows thread stack
+        // Use 16MB stack (or 32MB in Deep Analysis) so deep ASTs / large workspaces never overflow Windows thread stack
+        let stack_bytes = if deep_analysis {
+            32 * 1024 * 1024
+        } else {
+            16 * 1024 * 1024
+        };
         let _ = thread::Builder::new()
             .name("workspace-loader".to_owned())
-            .stack_size(16 * 1024 * 1024)
+            .stack_size(stack_bytes)
             .spawn(move || {
-                let res =
-                    parse_workspace_with_progress(&root, include_tests, Some(progress))
+                let res = parse_workspace_with_progress(
+                    &root,
+                    include_tests,
+                    deep_analysis,
+                    Some(progress),
+                )
                     .map(|ws| {
                         let graph = build_project_graph(ws, layout);
                         let audit = compute_audit(&graph);
@@ -781,6 +792,7 @@ impl RustGraphApp {
         let mut open_ide_req: Option<(String, PathBuf)> = None;
         let mut open_git_rel: Option<String> = None;
         let mut select_node_id: Option<usize> = None;
+        let mut isolate_one_layer_id: Option<usize> = None;
 
         egui::SidePanel::left("project_explorer")
             .resizable(true)
@@ -927,6 +939,10 @@ impl RustGraphApp {
                                             open_editor_path = Some(node.file_path.clone());
                                             ui.close_menu();
                                         }
+                                        if ui.button("Go 1 Layer Deep (Incremental)").clicked() {
+                                            isolate_one_layer_id = Some(node.id);
+                                            ui.close_menu();
+                                        }
                                         if ui.button("View Git History").clicked() {
                                             open_git_rel = Some(node.rel_path.clone());
                                             ui.close_menu();
@@ -965,6 +981,22 @@ impl RustGraphApp {
         }
         if let Some(rel) = open_git_rel {
             self.open_git_history_for(rel);
+        }
+        if let Some(nid) = isolate_one_layer_id {
+            self.active_tab = MainTab::Graph;
+            self.overlays.view_mode = GraphViewMode::Architecture;
+            self.selected_node = Some(nid);
+            let card_w = self.settings.node_density.card_width();
+            if let Some(g_arc) = &mut self.graph {
+                let g = Arc::make_mut(g_arc);
+                self.overlays.incremental.focus_node_one_layer(g, nid, card_w);
+                self.camera.fit_subset(
+                    self.last_canvas_rect,
+                    g,
+                    Some(&self.overlays.incremental.visible_nodes),
+                    card_w,
+                );
+            }
         }
     }
 
@@ -1154,7 +1186,132 @@ impl RustGraphApp {
                         }
                     }
 
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    if self.overlays.incremental.active {
+                        section_kicker(ui, "INCREMENTAL", &self.palette);
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&self.overlays.incremental.label)
+                                .small()
+                                .strong()
+                                .color(self.palette.accent),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} nodes • depth {}",
+                                self.overlays.incremental.visible_nodes.len(),
+                                self.overlays.incremental.depth_steps
+                            ))
+                            .small()
+                            .color(self.palette.text_secondary),
+                        );
+                        ui.add_space(6.0);
+                        if let Some(sel_id) = self.selected_node
+                            && ui
+                                .add(
+                                    egui::Button::new("+1 Layer (Selected)")
+                                        .min_size(egui::vec2(ui.available_width(), 25.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                        {
+                            let card_w = self.settings.node_density.card_width();
+                            if let Some(g_arc) = &mut self.graph {
+                                let g = Arc::make_mut(g_arc);
+                                let added = self.overlays.incremental.expand_node_one_layer(
+                                    g, sel_id, true, true, card_w,
+                                );
+                                self.camera.fit_subset(
+                                    self.last_canvas_rect,
+                                    g,
+                                    Some(&self.overlays.incremental.visible_nodes),
+                                    card_w,
+                                );
+                                self.show_toast(format!("Expanded +{added} connected nodes"));
+                            }
+                        }
+                        if !self.overlays.incremental.history.is_empty()
+                            && ui
+                                .add(
+                                    egui::Button::new("← Step Back")
+                                        .min_size(egui::vec2(ui.available_width(), 25.0)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            && self.overlays.incremental.step_back()
+                            && let Some(g) = &self.graph
+                        {
+                            let card_w = self.settings.node_density.card_width();
+                            self.camera.fit_subset(
+                                self.last_canvas_rect,
+                                g,
+                                Some(&self.overlays.incremental.visible_nodes),
+                                card_w,
+                            );
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("Fit Layer View")
+                                    .min_size(egui::vec2(ui.available_width(), 25.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                            && let Some(g) = &self.graph
+                        {
+                            let card_w = self.settings.node_density.card_width();
+                            self.camera.fit_subset(
+                                self.last_canvas_rect,
+                                g,
+                                Some(&self.overlays.incremental.visible_nodes),
+                                card_w,
+                            );
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Exit Incremental ×")
+                                        .color(self.palette.error),
+                                )
+                                .min_size(egui::vec2(ui.available_width(), 25.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.overlays.incremental.exit();
+                            self.needs_initial_fit = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                    }
+
+                    section_kicker(ui, "ANALYSIS", &self.palette);
+                    ui.add_space(4.0);
+                    if ui
+                        .checkbox(&mut self.settings.deep_analysis, "Deep Analysis")
+                        .on_hover_text(
+                            "Run full syn AST parsing even on large files (up to 4 MB) with 32 MB worker stacks. Click Re-parse to apply.",
+                        )
+                        .changed()
+                    {
+                        let _ = self.settings.save();
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Re-parse Project")
+                                .min_size(egui::vec2(ui.available_width(), 25.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                        && let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
+                    {
+                        self.open_project(root);
+                    }
+
+                    ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(8.0);
                     if ui
@@ -1184,6 +1341,8 @@ impl RustGraphApp {
         let mut open_ide: Option<(String, PathBuf, usize)> = None;
         let mut open_git: Option<String> = None;
         let mut focus_node: Option<usize> = None;
+        let mut isolate_layer_node: Option<usize> = None;
+        let mut expand_layer_node: Option<usize> = None;
 
         egui::SidePanel::right("node_inspector")
             .resizable(true)
@@ -1388,6 +1547,21 @@ impl RustGraphApp {
                                 if ui.button("Git History").clicked() {
                                     open_git = Some(node.rel_path.clone());
                                 }
+                                if ui
+                                    .button(
+                                        RichText::new("Go 1 Layer Deep")
+                                            .color(self.palette.accent),
+                                    )
+                                    .on_hover_text("Isolate this file and show only its direct 1-layer connections")
+                                    .clicked()
+                                {
+                                    isolate_layer_node = Some(node.id);
+                                }
+                                if self.overlays.incremental.active
+                                    && ui.button("+1 Layer").clicked()
+                                {
+                                    expand_layer_node = Some(node.id);
+                                }
                                 if ui.button("Blast Radius").clicked() {
                                     focus_node = Some(node.id);
                                 }
@@ -1486,6 +1660,38 @@ impl RustGraphApp {
             let blast = compute_blast_radius(&graph, nid, self.settings.blast_radius_hops);
             self.overlays.blast_radius = Some(blast);
             self.overlays.blast_radius_active = true;
+        }
+        if let Some(nid) = isolate_layer_node {
+            self.overlays.view_mode = GraphViewMode::Architecture;
+            self.selected_node = Some(nid);
+            let card_w = self.settings.node_density.card_width();
+            if let Some(g_arc) = &mut self.graph {
+                let g = Arc::make_mut(g_arc);
+                self.overlays.incremental.focus_node_one_layer(g, nid, card_w);
+                self.camera.fit_subset(
+                    self.last_canvas_rect,
+                    g,
+                    Some(&self.overlays.incremental.visible_nodes),
+                    card_w,
+                );
+            }
+        }
+        if let Some(nid) = expand_layer_node {
+            let card_w = self.settings.node_density.card_width();
+            if let Some(g_arc) = &mut self.graph {
+                let g = Arc::make_mut(g_arc);
+                let added = self
+                    .overlays
+                    .incremental
+                    .expand_node_one_layer(g, nid, true, true, card_w);
+                self.camera.fit_subset(
+                    self.last_canvas_rect,
+                    g,
+                    Some(&self.overlays.incremental.visible_nodes),
+                    card_w,
+                );
+                self.show_toast(format!("Expanded +{added} connected nodes"));
+            }
         }
     }
 
@@ -1855,6 +2061,66 @@ impl eframe::App for RustGraphApp {
                                     self.settings_modal.tab =
                                         crate::ui::modals::SettingsTab::ExternalIdes;
                                 }
+                                CanvasAction::IncrementalIsolateOneLayer(nid) => {
+                                    self.overlays.view_mode = GraphViewMode::Architecture;
+                                    self.selected_node = Some(nid);
+                                    let card_w = self.settings.node_density.card_width();
+                                    if let Some(g_arc) = &mut self.graph {
+                                        let g = Arc::make_mut(g_arc);
+                                        self.overlays
+                                            .incremental
+                                            .focus_node_one_layer(g, nid, card_w);
+                                        self.camera.fit_subset(
+                                            self.last_canvas_rect,
+                                            g,
+                                            Some(&self.overlays.incremental.visible_nodes),
+                                            card_w,
+                                        );
+                                    }
+                                }
+                                CanvasAction::IncrementalExpandOneLayer(nid) => {
+                                    self.overlays.view_mode = GraphViewMode::Architecture;
+                                    let card_w = self.settings.node_density.card_width();
+                                    if let Some(g_arc) = &mut self.graph {
+                                        let g = Arc::make_mut(g_arc);
+                                        let added = self
+                                            .overlays
+                                            .incremental
+                                            .expand_node_one_layer(g, nid, true, true, card_w);
+                                        self.camera.fit_subset(
+                                            self.last_canvas_rect,
+                                            g,
+                                            Some(&self.overlays.incremental.visible_nodes),
+                                            card_w,
+                                        );
+                                        self.show_toast(format!(
+                                            "Expanded +{added} connected nodes"
+                                        ));
+                                    }
+                                }
+                                CanvasAction::IncrementalExploreCrate(crate_name) => {
+                                    self.overlays.view_mode = GraphViewMode::Architecture;
+                                    let card_w = self.settings.node_density.card_width();
+                                    if let Some(g_arc) = &mut self.graph {
+                                        let g = Arc::make_mut(g_arc);
+                                        if let Some(entry_id) = self
+                                            .overlays
+                                            .incremental
+                                            .focus_crate_one_layer(g, &crate_name, card_w)
+                                        {
+                                            self.selected_node = Some(entry_id);
+                                            self.camera.fit_subset(
+                                                self.last_canvas_rect,
+                                                g,
+                                                Some(&self.overlays.incremental.visible_nodes),
+                                                card_w,
+                                            );
+                                            self.show_toast(format!(
+                                                "Exploring crate::{crate_name} (1 layer deep)"
+                                            ));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2093,6 +2359,30 @@ impl eframe::App for RustGraphApp {
                                     self.settings_modal.open = true;
                                     self.settings_modal.tab =
                                         crate::ui::modals::SettingsTab::ExternalIdes;
+                                }
+                                CratesAction::ExploreCrateOneLayer(crate_name) => {
+                                    self.active_tab = MainTab::Graph;
+                                    self.overlays.view_mode = GraphViewMode::Architecture;
+                                    let card_w = self.settings.node_density.card_width();
+                                    if let Some(g_arc) = &mut self.graph {
+                                        let g = Arc::make_mut(g_arc);
+                                        if let Some(entry_id) = self
+                                            .overlays
+                                            .incremental
+                                            .focus_crate_one_layer(g, &crate_name, card_w)
+                                        {
+                                            self.selected_node = Some(entry_id);
+                                            self.camera.fit_subset(
+                                                self.last_canvas_rect,
+                                                g,
+                                                Some(&self.overlays.incremental.visible_nodes),
+                                                card_w,
+                                            );
+                                            self.show_toast(format!(
+                                                "Exploring crate::{crate_name} (1 layer deep)"
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -336,10 +336,12 @@ impl<'a, 'ast> Visit<'ast> for FileVisitor<'a> {
     }
 }
 
-/// Files larger than this (typically generated tables/protobufs) use the fast linear scanner
-/// to prevent deep AST recursion stack overflows and multi-second parse stalls.
-const MAX_SYN_FILE_BYTES: usize = 350 * 1024;
+/// Default file-size threshold for fast linear scanning on large repos (350 KB).
+const FAST_SYN_FILE_BYTES: usize = 350 * 1024;
+/// Deep analysis threshold (4 MB) so even massive Rust files get full `syn` AST parsing.
+const DEEP_SYN_FILE_BYTES: usize = 4 * 1024 * 1024;
 
+#[allow(dead_code)]
 pub fn parse_rust_source(
     path: &Path,
     rel_path: String,
@@ -348,9 +350,26 @@ pub fn parse_rust_source(
     is_entry: bool,
     source: &str,
 ) -> ParsedFile {
-    let loc = source.lines().count();
+    parse_rust_source_with_mode(path, rel_path, crate_name, module_path, is_entry, source, false)
+}
 
-    if source.len() > MAX_SYN_FILE_BYTES {
+pub fn parse_rust_source_with_mode(
+    path: &Path,
+    rel_path: String,
+    crate_name: String,
+    module_path: String,
+    is_entry: bool,
+    source: &str,
+    deep_analysis: bool,
+) -> ParsedFile {
+    let loc = source.lines().count();
+    let max_bytes = if deep_analysis {
+        DEEP_SYN_FILE_BYTES
+    } else {
+        FAST_SYN_FILE_BYTES
+    };
+
+    if source.len() > max_bytes {
         return fallback_scan(
             path,
             rel_path,

@@ -272,6 +272,13 @@ pub fn show_welcome_hub(
                                 {
                                     action = Some(HubAction::SettingsChanged);
                                 }
+                                if ui
+                                    .checkbox(&mut settings.deep_analysis, "Deep Analysis (full AST on large files)")
+                                    .on_hover_text("Enable full syn AST parsing even on large Rust files (up to 4 MB)")
+                                    .changed()
+                                {
+                                    action = Some(HubAction::SettingsChanged);
+                                }
 
                                 ui.add_space(14.0);
                                 ui.label(RichText::new("UI Scale & Font Size").strong());
