@@ -1022,43 +1022,44 @@ impl RustGraphApp {
                                 self.palette_state.open = true;
                             }
 
-                            ui.separator();
-
-                            // Consistent-height Cargo popup button aligned with all toolbar buttons
-                            let cargo_btn = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Cargo ▾")
-                                            .size(12.0)
-                                            .color(self.palette.text_primary),
+                            // Native Cargo runner is available only for Rust / hybrid Cargo projects
+                            if self.graph.as_ref().is_some_and(|g| g.has_rust_cargo) {
+                                ui.separator();
+                                let cargo_btn = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Cargo ▾")
+                                                .size(12.0)
+                                                .color(self.palette.text_primary),
+                                        )
+                                        .min_size(egui::vec2(0.0, 26.0)),
                                     )
-                                    .min_size(egui::vec2(0.0, 26.0)),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let cargo_popup_id = ui.make_persistent_id("top_cargo_popup");
-                            if cargo_btn.clicked() {
-                                ui.memory_mut(|m| m.toggle_popup(cargo_popup_id));
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let cargo_popup_id = ui.make_persistent_id("top_cargo_popup");
+                                if cargo_btn.clicked() {
+                                    ui.memory_mut(|m| m.toggle_popup(cargo_popup_id));
+                                }
+                                egui::popup_below_widget(
+                                    ui,
+                                    cargo_popup_id,
+                                    &cargo_btn,
+                                    egui::PopupCloseBehavior::CloseOnClick,
+                                    |ui| {
+                                        ui.set_min_width(175.0);
+                                        if ui.button("▶ cargo check").clicked() {
+                                            self.run_cargo(CargoRunKind::Check, None);
+                                        }
+                                        if ui.button("▶ cargo clippy").clicked() {
+                                            self.run_cargo(CargoRunKind::Clippy, None);
+                                        }
+                                        if ui.button("▶ cargo test").clicked() {
+                                            self.run_cargo(CargoRunKind::Test, None);
+                                        }
+                                        ui.separator();
+                                        ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
+                                    },
+                                );
                             }
-                            egui::popup_below_widget(
-                                ui,
-                                cargo_popup_id,
-                                &cargo_btn,
-                                egui::PopupCloseBehavior::CloseOnClick,
-                                |ui| {
-                                    ui.set_min_width(175.0);
-                                    if ui.button("▶ cargo check").clicked() {
-                                        self.run_cargo(CargoRunKind::Check, None);
-                                    }
-                                    if ui.button("▶ cargo clippy").clicked() {
-                                        self.run_cargo(CargoRunKind::Clippy, None);
-                                    }
-                                    if ui.button("▶ cargo test").clicked() {
-                                        self.run_cargo(CargoRunKind::Test, None);
-                                    }
-                                    ui.separator();
-                                    ui.checkbox(&mut self.show_diag_drawer, "Show Diagnostics Drawer");
-                                },
-                            );
 
                             // Layout selector when on Graph tab (consistent 26px height!)
                             if self.active_tab == MainTab::Graph {
@@ -1316,6 +1317,26 @@ impl RustGraphApp {
                                 Some(self.palette.border),
                             );
                         });
+                        // Show language mix pills on hybrid or non-Rust repositories
+                        let lang_summary = graph.language_summary();
+                        if lang_summary.len() > 1
+                            || lang_summary
+                                .first()
+                                .is_some_and(|(l, _)| *l != crate::parser::SourceLanguage::Rust)
+                        {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for (lang, count) in lang_summary.iter().take(5) {
+                                    badge_pill(
+                                        ui,
+                                        &format!("{} {count}", lang.badge()),
+                                        self.palette.trait_color,
+                                        self.palette.panel_bg,
+                                        Some(self.palette.border),
+                                    );
+                                }
+                            });
+                        }
                     });
 
                 ui.add_space(8.0);

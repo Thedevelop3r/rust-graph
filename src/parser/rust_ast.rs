@@ -9,7 +9,7 @@ use syn::{
     Visibility,
 };
 
-use super::{ParsedFile, ParsedSymbol, SymbolKind, TraitImplInfo};
+use super::{ParsedFile, ParsedSymbol, SourceLanguage, SymbolKind, TraitImplInfo};
 
 fn is_public(vis: &Visibility) -> bool {
     !matches!(vis, Visibility::Inherited)
@@ -404,17 +404,20 @@ pub fn parse_rust_source_with_mode(
                 ..
             } = visitor;
 
+            let ffi_refs = extract_rust_ffi_refs(source);
             ParsedFile {
                 path: path.to_path_buf(),
                 rel_path,
                 crate_name,
                 module_path,
+                language: SourceLanguage::Rust,
                 is_entry,
                 loc,
                 complexity,
                 unsafe_count,
                 mod_decls,
                 use_paths,
+                ffi_refs,
                 symbols,
                 trait_impls,
                 parse_error: None,
@@ -522,16 +525,77 @@ fn fallback_scan(
         rel_path,
         crate_name,
         module_path,
+        language: SourceLanguage::Rust,
         is_entry,
         loc: source.lines().count(),
         complexity: 1,
         unsafe_count,
         mod_decls,
         use_paths,
+        ffi_refs: extract_rust_ffi_refs(source),
         symbols,
         trait_impls: Vec::new(),
         parse_error,
     }
+}
+
+/// Extracts C/C++ file path references (e.g. `cc::Build::file("foo.c")`, `bindgen::header("foo.h")`)
+/// and `extern "C"` function names so Rust <-> C/C++ FFI edges can be linked in hybrid projects.
+fn extract_rust_ffi_refs(source: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut in_extern_c = false;
+    let mut brace_depth = 0i32;
+
+    for raw_line in source.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some((_, after_q)) = rest.split_once('"') {
+            if let Some((quoted, tail)) = after_q.split_once('"') {
+                let lower = quoted.to_ascii_lowercase();
+                if (lower.ends_with(".c")
+                    || lower.ends_with(".h")
+                    || lower.ends_with(".cpp")
+                    || lower.ends_with(".cc")
+                    || lower.ends_with(".cxx")
+                    || lower.ends_with(".hpp")
+                    || lower.ends_with(".hh"))
+                    && !quoted.contains(' ')
+                    && !refs.iter().any(|r| r == quoted)
+                {
+                    refs.push(quoted.replace('\\', "/"));
+                }
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+
+        if line.contains("extern \"C\"") && line.contains('{') {
+            in_extern_c = true;
+            brace_depth = 0;
+        }
+        if in_extern_c {
+            brace_depth += line.chars().filter(|&c| c == '{').count() as i32;
+            brace_depth -= line.chars().filter(|&c| c == '}').count() as i32;
+            if let Some(after_fn) = line.split("fn ").nth(1)
+                && let Some(sym) = after_fn.split(['(', '<', ' ']).next()
+                && !sym.is_empty()
+                && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let key = format!("ffi:{sym}");
+                if !refs.contains(&key) {
+                    refs.push(key);
+                }
+            }
+            if brace_depth <= 0 {
+                in_extern_c = false;
+            }
+        }
+    }
+    refs
 }
 
 #[cfg(test)]

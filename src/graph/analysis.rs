@@ -167,6 +167,7 @@ mod tests {
             title: format!("n{id}.rs"),
             subtitle: String::new(),
             kind,
+            language: crate::parser::SourceLanguage::Rust,
             crate_name: "demo".into(),
             module_path: format!("crate::n{id}"),
             file_path: PathBuf::from(format!("src/n{id}.rs")),
@@ -186,6 +187,7 @@ mod tests {
         let mut graph = ProjectGraph {
             root: PathBuf::from("."),
             name: "demo".into(),
+            has_rust_cargo: true,
             nodes: vec![
                 dummy_node(0, NodeKind::Entry),
                 dummy_node(1, NodeKind::File),

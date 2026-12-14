@@ -1,12 +1,28 @@
 # `rust-graph`
 
-A fast, pure-Rust desktop application built with [`egui`](https://github.com/emilk/egui) / `eframe` for visually exploring, navigating, editing, and auditing Rust codebases of any size.
+A fast, pure-Rust desktop application built with [`egui`](https://github.com/emilk/egui) / `eframe` for visually exploring, navigating, editing, and auditing **Rust**, **C/C++ (including Rust FFI bindings)**, **JavaScript/TypeScript**, **Python**, **Go**, **Java**, **C#**, and **hybrid multi-language** codebases of any size.
 
-Open any Cargo crate or multi-crate workspace to generate interactive architecture graphs, jump straight into external IDEs, edit Rust files with syntax highlighting, inspect Git commit timelines and diffs, and run Cargo diagnostics—all in one native binary.
+Open any single-language or hybrid repository to generate interactive architecture graphs, inspect Rust ↔ C/C++ FFI links, jump straight into external IDEs, edit files with syntax highlighting, inspect Git commit timelines and diffs, switch branches or checkout internal/fork PRs, and run native Cargo diagnostics on Rust workspaces—all in one native binary.
+
+---
+
+## Screenshots
+
+| | |
+| :---: | :---: |
+| ![Screenshot 1](./screenshots/Screenshot%202026-12-13%20215128.png) | ![Screenshot 2](./screenshots/Screenshot%202026-12-14%20212415.png) |
+| ![Screenshot 3](./screenshots/Screenshot%202026-12-14%20212451.png) | ![Screenshot 4](./screenshots/Screenshot%202026-12-14%20212526.png) |
+| ![Screenshot 5](./screenshots/Screenshot%202026-12-14%20212555.png) | ![Screenshot 6](./screenshots/Screenshot%202026-12-14%20212643.png) |
+| ![Screenshot 7](./screenshots/Screenshot%202026-12-14%20212702.png) | |
 
 ---
 
 ## Key Features
+
+### Multi-Language & Hybrid Codebase Support
+- **Supported Languages:** Rust (`.rs`), C/C++ (`.c`, `.h`, `.cpp`, `.cc`, `.hpp`), JavaScript/TypeScript (`.js`, `.jsx`, `.ts`, `.tsx`), Python (`.py`), Go (`.go`), Java (`.java`), and C# (`.cs`).
+- **Hybrid Projects & Rust ↔ C/C++ FFI Bindings:** Automatically links Rust `extern "C"` declarations and `build.rs` C/C++ source/header references directly to matching C/C++ files with dashed **FFI** edges, and displays project language-mix badges in the Project Explorer.
+- **Manifest Discovery:** Automatically reads `Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`, and `CMakeLists.txt` (native Cargo run commands are enabled specifically for Rust/Cargo workspaces).
 
 ### 21 Graph, Spatial, Matrix & Analytics Views
 Switch instantly via the docked vertical **Graph Tool Rail**:

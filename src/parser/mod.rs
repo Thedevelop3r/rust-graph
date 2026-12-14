@@ -1,7 +1,77 @@
+pub mod polyglot;
 pub mod rust_ast;
 pub mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[allow(dead_code)]
+pub enum SourceLanguage {
+    #[default]
+    Rust,
+    C,
+    Cpp,
+    JavaScript,
+    TypeScript,
+    Python,
+    Go,
+    Java,
+    CSharp,
+    Other,
+}
+
+impl SourceLanguage {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "rs" => Some(Self::Rust),
+            "c" | "h" => Some(Self::C),
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
+            "js" | "jsx" | "mjs" | "cjs" => Some(Self::JavaScript),
+            "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
+            "py" | "pyi" => Some(Self::Python),
+            "go" => Some(Self::Go),
+            "java" => Some(Self::Java),
+            "cs" => Some(Self::CSharp),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::C => "C",
+            Self::Cpp => "C++",
+            Self::JavaScript => "JavaScript",
+            Self::TypeScript => "TypeScript",
+            Self::Python => "Python",
+            Self::Go => "Go",
+            Self::Java => "Java",
+            Self::CSharp => "C#",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Rust => "RS",
+            Self::C => "C",
+            Self::Cpp => "C++",
+            Self::JavaScript => "JS",
+            Self::TypeScript => "TS",
+            Self::Python => "PY",
+            Self::Go => "GO",
+            Self::Java => "JAVA",
+            Self::CSharp => "C#",
+            Self::Other => "SRC",
+        }
+    }
+
+    pub fn is_c_or_cpp(self) -> bool {
+        matches!(self, Self::C | Self::Cpp)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
@@ -61,12 +131,14 @@ pub struct ParsedFile {
     pub rel_path: String,
     pub crate_name: String,
     pub module_path: String,
+    pub language: SourceLanguage,
     pub is_entry: bool,
     pub loc: usize,
     pub complexity: usize,
     pub unsafe_count: usize,
     pub mod_decls: Vec<String>,
     pub use_paths: Vec<String>,
+    pub ffi_refs: Vec<String>,
     pub symbols: Vec<ParsedSymbol>,
     pub trait_impls: Vec<TraitImplInfo>,
     pub parse_error: Option<String>,
@@ -103,6 +175,7 @@ pub struct CrateInfo {
 pub struct ParsedWorkspace {
     pub root: PathBuf,
     pub name: String,
+    pub has_rust_cargo: bool,
     pub crates: Vec<CrateInfo>,
     pub files: Vec<ParsedFile>,
 }

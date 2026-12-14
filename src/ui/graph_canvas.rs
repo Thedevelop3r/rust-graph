@@ -626,6 +626,7 @@ pub fn show_graph_canvas(
             EdgeKind::Import => palette.crate_color,
             EdgeKind::Call => palette.fn_color,
             EdgeKind::TraitImpl => palette.trait_color,
+            EdgeKind::FfiBinding => palette.var_color,
         };
 
         if let (true, Some(blast)) = (overlays.blast_radius_active, &overlays.blast_radius) {
@@ -654,13 +655,14 @@ pub fn show_graph_canvas(
             (alpha * 255.0) as u8,
         );
         let thickness = (settings.edge_thickness * camera.zoom.clamp(0.5, 1.4)).max(1.0);
+        let dashed = is_cycle || matches!(edge.kind, EdgeKind::TraitImpl | EdgeKind::FfiBinding);
         draw_edge(
             &painter,
             start,
             end,
             Stroke::new(thickness, stroke_color),
             settings.edge_style,
-            is_cycle,
+            dashed,
         );
     }
 
@@ -857,7 +859,13 @@ pub fn show_graph_canvas(
         // Colored badge pill + filename (hide pill at very low zoom so text stays crisp and never collides)
         let pad_x = 10.0 * camera.zoom;
         if camera.zoom >= 0.42 {
-            let badge_text = node.kind.badge();
+            let badge_text = if node.kind == NodeKind::Entry {
+                "ENTRY"
+            } else if node.language != crate::parser::SourceLanguage::Rust {
+                node.language.badge()
+            } else {
+                node.kind.badge()
+            };
             let badge_w = (badge_text.len() as f32 * 6.4 + 10.0) * camera.zoom;
             let badge_h = (17.0 * camera.zoom).clamp(10.0, 22.0);
             let badge_rect = Rect::from_min_size(
@@ -868,9 +876,14 @@ pub fn show_graph_canvas(
                 NodeKind::Entry => palette.entry_color,
                 NodeKind::Crate => palette.crate_color,
                 NodeKind::Module => palette.module_color,
+                NodeKind::File if node.language != crate::parser::SourceLanguage::Rust => {
+                    palette.trait_color
+                }
                 NodeKind::File => palette.elevated_bg,
             };
-            let badge_fg = if node.kind == NodeKind::File {
+            let badge_fg = if node.kind == NodeKind::File
+                && node.language == crate::parser::SourceLanguage::Rust
+            {
                 palette.text_secondary
             } else {
                 crate::theme::contrast_on(badge_bg)
@@ -1536,6 +1549,7 @@ mod tests {
                 } else {
                     NodeKind::Module
                 },
+                language: crate::parser::SourceLanguage::Rust,
                 crate_name: if id < 2 { "crate_a" } else { "crate_b" }.to_owned(),
                 module_path: format!("m{id}"),
                 file_path: PathBuf::from(format!("src/n{id}.rs")),
@@ -1572,6 +1586,7 @@ mod tests {
         let mut g = ProjectGraph {
             root: PathBuf::from("."),
             name: "demo".to_owned(),
+            has_rust_cargo: true,
             nodes,
             edges,
             incoming_adj: Vec::new(),

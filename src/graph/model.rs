@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use egui::Pos2;
 
-use crate::parser::{CrateInfo, ParsedSymbol, TraitImplInfo};
+use crate::parser::{CrateInfo, ParsedSymbol, SourceLanguage, TraitImplInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
@@ -32,6 +32,7 @@ pub enum EdgeKind {
     Import,
     Call,
     TraitImpl,
+    FfiBinding,
 }
 
 impl EdgeKind {
@@ -41,6 +42,7 @@ impl EdgeKind {
             Self::Import => "use",
             Self::Call => "call",
             Self::TraitImpl => "impl",
+            Self::FfiBinding => "ffi",
         }
     }
 }
@@ -52,6 +54,7 @@ pub struct GraphNode {
     pub title: String,
     pub subtitle: String,
     pub kind: NodeKind,
+    pub language: SourceLanguage,
     pub crate_name: String,
     pub module_path: String,
     pub file_path: PathBuf,
@@ -79,6 +82,7 @@ pub struct GraphEdge {
 pub struct ProjectGraph {
     pub root: PathBuf,
     pub name: String,
+    pub has_rust_cargo: bool,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub incoming_adj: Vec<Vec<usize>>,
@@ -134,5 +138,16 @@ impl ProjectGraph {
 
     pub fn workspace_crate_count(&self) -> usize {
         self.crates.iter().filter(|c| c.is_workspace_member).count()
+    }
+
+    /// Returns distinct languages present in this project sorted by file count descending.
+    pub fn language_summary(&self) -> Vec<(SourceLanguage, usize)> {
+        let mut counts: HashMap<SourceLanguage, usize> = HashMap::new();
+        for n in &self.nodes {
+            *counts.entry(n.language).or_insert(0) += 1;
+        }
+        let mut list: Vec<(SourceLanguage, usize)> = counts.into_iter().collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.1));
+        list
     }
 }

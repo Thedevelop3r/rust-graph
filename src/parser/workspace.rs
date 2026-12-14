@@ -9,8 +9,9 @@ use anyhow::{Context, Result};
 use cargo_metadata::{DependencyKind, MetadataCommand};
 use walkdir::WalkDir;
 
+use super::polyglot::parse_polyglot_source;
 use super::rust_ast::parse_rust_source_with_mode;
-use super::{CrateDep, CrateInfo, DepKind, ParsedFile, ParsedWorkspace};
+use super::{CrateDep, CrateInfo, DepKind, ParsedFile, ParsedWorkspace, SourceLanguage};
 
 #[derive(Debug, Default)]
 pub struct ParseProgress {
@@ -39,8 +40,9 @@ pub fn parse_workspace_with_progress(
 ) -> Result<ParsedWorkspace> {
     let root = normalize_project_root(input_path);
     let manifest = root.join("Cargo.toml");
+    let has_rust_cargo = manifest.exists();
 
-    let (crates, workspace_name) = if manifest.exists() {
+    let (mut crates, mut workspace_name) = if has_rust_cargo {
         match load_via_cargo_metadata(&manifest) {
             Ok(res) => res,
             Err(_) => load_via_toml_fallback(&root, &manifest),
@@ -49,21 +51,39 @@ pub fn parse_workspace_with_progress(
         let name = root
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("rust-project")
+            .unwrap_or("project")
             .to_owned();
-        (
-            vec![CrateInfo {
-                name: name.clone(),
-                version: "0.0.0".to_owned(),
-                manifest_path: manifest,
-                root_dir: root.clone(),
-                is_workspace_member: true,
-                license: None,
-                dependencies: Vec::new(),
-            }],
-            name,
-        )
+        (Vec::new(), name)
     };
+
+    // Detect non-Rust manifests (package.json, go.mod, pyproject.toml, CMakeLists.txt)
+    // for pure non-Rust and hybrid multi-language repositories.
+    let extra_manifests = load_polyglot_manifests(&root);
+    if !extra_manifests.is_empty() {
+        if !has_rust_cargo
+            && let Some(first_ws) = extra_manifests.iter().find(|c| c.is_workspace_member)
+        {
+            workspace_name = first_ws.name.clone();
+        }
+        let existing_names: HashSet<String> = crates.iter().map(|c| c.name.clone()).collect();
+        for c in extra_manifests {
+            if !existing_names.contains(&c.name) {
+                crates.push(c);
+            }
+        }
+    }
+
+    if crates.is_empty() {
+        crates.push(CrateInfo {
+            name: workspace_name.clone(),
+            version: "0.0.0".to_owned(),
+            manifest_path: PathBuf::new(),
+            root_dir: root.clone(),
+            is_workspace_member: true,
+            license: None,
+            dependencies: Vec::new(),
+        });
+    }
 
     let member_roots: Vec<(String, PathBuf)> = crates
         .iter()
@@ -71,8 +91,8 @@ pub fn parse_workspace_with_progress(
         .map(|c| (c.name.clone(), c.root_dir.clone()))
         .collect();
 
-    // Step 1: Collect candidate .rs files quickly
-    let mut candidate_paths = Vec::new();
+    // Step 1: Collect candidate source files across all supported languages
+    let mut candidate_paths: Vec<(PathBuf, SourceLanguage)> = Vec::new();
     let mut visited_paths = HashSet::new();
 
     for entry in WalkDir::new(&root)
@@ -90,6 +110,15 @@ pub fn parse_workspace_with_progress(
                     | "third_party"
                     | ".cargo"
                     | "dist"
+                    | "build"
+                    | ".next"
+                    | ".nuxt"
+                    | "__pycache__"
+                    | ".venv"
+                    | "venv"
+                    | "out"
+                    | "obj"
+                    | "bin"
             );
             if always_skip {
                 return false;
@@ -98,7 +127,7 @@ pub fn parse_workspace_with_progress(
                 && e.file_type().is_dir()
                 && matches!(
                     name.as_ref(),
-                    "tests" | "test" | "benches" | "examples" | "fixtures"
+                    "tests" | "test" | "benches" | "examples" | "fixtures" | "__tests__"
                 )
             {
                 return false;
@@ -108,12 +137,15 @@ pub fn parse_workspace_with_progress(
         .flatten()
     {
         let path = entry.path();
-        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("rs") {
+        if !path.is_file() {
             continue;
         }
+        let Some(lang) = SourceLanguage::from_path(path) else {
+            continue;
+        };
         let canonical = path.to_path_buf();
         if visited_paths.insert(canonical.clone()) {
-            candidate_paths.push(canonical);
+            candidate_paths.push((canonical, lang));
         }
     }
 
@@ -151,7 +183,7 @@ pub fn parse_workspace_with_progress(
 
         let handle = builder.spawn(move || {
             let mut local_files = Vec::with_capacity(chunk_vec.len());
-            for path in chunk_vec {
+            for (path, lang) in chunk_vec {
                 if let Ok(source) = fs::read_to_string(&path) {
                     let rel_path = path
                         .strip_prefix(&root_c)
@@ -172,22 +204,67 @@ pub fn parse_workspace_with_progress(
                         .to_string_lossy()
                         .replace('\\', "/");
 
-                    let is_entry = matches!(
-                        crate_rel.as_str(),
-                        "src/main.rs" | "src/lib.rs" | "build.rs"
-                    ) || crate_rel.starts_with("src/bin/");
+                    let file_name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("");
+                    let is_entry = match lang {
+                        SourceLanguage::Rust => {
+                            matches!(
+                                crate_rel.as_str(),
+                                "src/main.rs" | "src/lib.rs" | "build.rs"
+                            ) || crate_rel.starts_with("src/bin/")
+                        }
+                        SourceLanguage::C | SourceLanguage::Cpp => {
+                            matches!(file_name, "main.c" | "main.cpp" | "main.cc" | "main.cxx")
+                        }
+                        SourceLanguage::JavaScript | SourceLanguage::TypeScript => {
+                            matches!(
+                                file_name,
+                                "index.ts"
+                                    | "index.tsx"
+                                    | "index.js"
+                                    | "index.jsx"
+                                    | "main.ts"
+                                    | "main.tsx"
+                                    | "main.js"
+                                    | "App.tsx"
+                                    | "App.jsx"
+                            )
+                        }
+                        SourceLanguage::Python => {
+                            matches!(file_name, "main.py" | "__main__.py" | "app.py" | "manage.py")
+                        }
+                        SourceLanguage::Go => file_name == "main.go",
+                        SourceLanguage::Java => file_name == "Main.java",
+                        SourceLanguage::CSharp => file_name == "Program.cs",
+                        SourceLanguage::Other => false,
+                    };
 
-                    let module_path = compute_module_path(&crate_rel);
+                    let module_path = compute_module_path(&crate_rel, lang);
 
-                    local_files.push(parse_rust_source_with_mode(
-                        &path,
-                        rel_path,
-                        crate_name,
-                        module_path,
-                        is_entry,
-                        &source,
-                        deep_analysis,
-                    ));
+                    let parsed = if lang == SourceLanguage::Rust {
+                        parse_rust_source_with_mode(
+                            &path,
+                            rel_path,
+                            crate_name,
+                            module_path,
+                            is_entry,
+                            &source,
+                            deep_analysis,
+                        )
+                    } else {
+                        parse_polyglot_source(
+                            &path,
+                            rel_path,
+                            crate_name,
+                            module_path,
+                            lang,
+                            is_entry,
+                            &source,
+                        )
+                    };
+                    local_files.push(parsed);
                 }
                 if let Some(ref p) = prog_c {
                     p.parsed_files.fetch_add(1, Ordering::Relaxed);
@@ -217,21 +294,221 @@ pub fn parse_workspace_with_progress(
     Ok(ParsedWorkspace {
         root,
         name: workspace_name,
+        has_rust_cargo,
         crates,
         files,
     })
 }
 
-fn compute_module_path(crate_rel: &str) -> String {
+fn compute_module_path(crate_rel: &str, lang: SourceLanguage) -> String {
     let trimmed = crate_rel.strip_prefix("src/").unwrap_or(crate_rel);
-    let trimmed = trimmed.strip_suffix(".rs").unwrap_or(trimmed);
-    match trimmed {
-        "main" | "lib" => "crate".to_owned(),
-        other => {
-            let cleaned = other.strip_suffix("/mod").unwrap_or(other);
-            format!("crate::{}", cleaned.replace('/', "::"))
+    if lang == SourceLanguage::Rust {
+        let trimmed = trimmed.strip_suffix(".rs").unwrap_or(trimmed);
+        match trimmed {
+            "main" | "lib" => "crate".to_owned(),
+            other => {
+                let cleaned = other.strip_suffix("/mod").unwrap_or(other);
+                format!("crate::{}", cleaned.replace('/', "::"))
+            }
         }
+    } else {
+        let no_ext = trimmed
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .unwrap_or(trimmed);
+        no_ext.replace('/', "::")
     }
+}
+
+/// Discovers non-Rust project manifests (package.json, go.mod, pyproject.toml, CMakeLists.txt)
+/// so hybrid and non-Rust repos populate the Crates/Packages tab cleanly.
+fn load_polyglot_manifests(root: &Path) -> Vec<CrateInfo> {
+    let mut out = Vec::new();
+
+    // 1. Node / TypeScript package.json
+    let pkg_json = root.join("package.json");
+    if let Ok(raw) = fs::read_to_string(&pkg_json)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        let name = val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("js-package")
+            .to_owned();
+        let version = val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.0.0")
+            .to_owned();
+        let license = val.get("license").and_then(|v| v.as_str()).map(ToOwned::to_owned);
+        let mut deps = Vec::new();
+        let mut ext = Vec::new();
+        for (sec, kind) in [("dependencies", DepKind::Normal), ("devDependencies", DepKind::Dev)] {
+            if let Some(obj) = val.get(sec).and_then(|v| v.as_object()) {
+                for (dn, dv) in obj {
+                    let req = dv.as_str().unwrap_or("*").to_owned();
+                    deps.push(CrateDep {
+                        name: dn.clone(),
+                        req: req.clone(),
+                        kind,
+                        features: Vec::new(),
+                    });
+                    ext.push(CrateInfo {
+                        name: dn.clone(),
+                        version: req,
+                        manifest_path: PathBuf::new(),
+                        root_dir: PathBuf::new(),
+                        is_workspace_member: false,
+                        license: None,
+                        dependencies: Vec::new(),
+                    });
+                }
+            }
+        }
+        out.push(CrateInfo {
+            name,
+            version,
+            manifest_path: pkg_json,
+            root_dir: root.to_path_buf(),
+            is_workspace_member: true,
+            license,
+            dependencies: deps,
+        });
+        out.extend(ext);
+    }
+
+    // 2. Go go.mod
+    let go_mod = root.join("go.mod");
+    if let Ok(raw) = fs::read_to_string(&go_mod) {
+        let mut mod_name = "go-module".to_owned();
+        let mut deps = Vec::new();
+        let mut ext = Vec::new();
+        let mut in_req = false;
+        for line in raw.lines() {
+            let l = line.trim();
+            if let Some(rest) = l.strip_prefix("module ") {
+                mod_name = rest.trim().to_owned();
+            } else if l.starts_with("require (") {
+                in_req = true;
+            } else if in_req && l.starts_with(')') {
+                in_req = false;
+            } else if in_req || l.starts_with("require ") {
+                let body = l.strip_prefix("require ").unwrap_or(l).trim();
+                let mut parts = body.split_whitespace();
+                if let (Some(dn), Some(dv)) = (parts.next(), parts.next())
+                    && !dn.starts_with("//")
+                {
+                    deps.push(CrateDep {
+                        name: dn.to_owned(),
+                        req: dv.to_owned(),
+                        kind: DepKind::Normal,
+                        features: Vec::new(),
+                    });
+                    ext.push(CrateInfo {
+                        name: dn.to_owned(),
+                        version: dv.to_owned(),
+                        manifest_path: PathBuf::new(),
+                        root_dir: PathBuf::new(),
+                        is_workspace_member: false,
+                        license: None,
+                        dependencies: Vec::new(),
+                    });
+                }
+            }
+        }
+        out.push(CrateInfo {
+            name: mod_name,
+            version: "go".to_owned(),
+            manifest_path: go_mod,
+            root_dir: root.to_path_buf(),
+            is_workspace_member: true,
+            license: None,
+            dependencies: deps,
+        });
+        out.extend(ext);
+    }
+
+    // 3. Python pyproject.toml
+    let pyproject = root.join("pyproject.toml");
+    if let Ok(raw) = fs::read_to_string(&pyproject)
+        && let Ok(parsed) = toml::from_str::<toml::Value>(&raw)
+    {
+        let name = parsed
+            .get("project")
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("python-project")
+            .to_owned();
+        let version = parsed
+            .get("project")
+            .and_then(|p| p.get("version"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.1.0")
+            .to_owned();
+        let mut deps = Vec::new();
+        let mut ext = Vec::new();
+        if let Some(arr) = parsed
+            .get("project")
+            .and_then(|p| p.get("dependencies"))
+            .and_then(|v| v.as_array())
+        {
+            for item in arr.iter().filter_map(|v| v.as_str()) {
+                let dn = item
+                    .split(['>', '<', '=', '~', '!', ';', '['])
+                    .next()
+                    .unwrap_or(item)
+                    .trim();
+                if !dn.is_empty() {
+                    deps.push(CrateDep {
+                        name: dn.to_owned(),
+                        req: "*".to_owned(),
+                        kind: DepKind::Normal,
+                        features: Vec::new(),
+                    });
+                    ext.push(CrateInfo {
+                        name: dn.to_owned(),
+                        version: "*".to_owned(),
+                        manifest_path: PathBuf::new(),
+                        root_dir: PathBuf::new(),
+                        is_workspace_member: false,
+                        license: None,
+                        dependencies: Vec::new(),
+                    });
+                }
+            }
+        }
+        out.push(CrateInfo {
+            name,
+            version,
+            manifest_path: pyproject,
+            root_dir: root.to_path_buf(),
+            is_workspace_member: true,
+            license: None,
+            dependencies: deps,
+        });
+        out.extend(ext);
+    }
+
+    // 4. C / C++ CMakeLists.txt
+    let cmake = root.join("CMakeLists.txt");
+    if cmake.exists() {
+        let name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("cmake-project")
+            .to_owned();
+        out.push(CrateInfo {
+            name,
+            version: "cmake".to_owned(),
+            manifest_path: cmake,
+            root_dir: root.to_path_buf(),
+            is_workspace_member: true,
+            license: None,
+            dependencies: Vec::new(),
+        });
+    }
+
+    out
 }
 
 fn load_via_cargo_metadata(manifest: &Path) -> Result<(Vec<CrateInfo>, String)> {

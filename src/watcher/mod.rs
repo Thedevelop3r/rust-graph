@@ -28,12 +28,19 @@ impl ProjectWatcher {
                                 || s.contains("/target/")
                                 || s.contains("\\.git\\")
                                 || s.contains("/.git/")
+                                || s.contains("\\node_modules\\")
+                                || s.contains("/node_modules/")
+                                || s.contains("\\__pycache__\\")
+                                || s.contains("/__pycache__/")
                             {
                                 return false;
                             }
-                            let is_rs = p.extension().and_then(|e| e.to_str()) == Some("rs");
-                            let is_cargo = p.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml");
-                            is_rs || is_cargo
+                            let is_src = crate::parser::SourceLanguage::from_path(p).is_some();
+                            let is_manifest = matches!(
+                                p.file_name().and_then(|n| n.to_str()),
+                                Some("Cargo.toml" | "package.json" | "go.mod" | "pyproject.toml" | "CMakeLists.txt")
+                            );
+                            is_src || is_manifest
                         })
                         .collect();
                     if !changed.is_empty() {

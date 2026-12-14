@@ -4,16 +4,29 @@ use egui::{Color32, FontFamily, FontId, TextFormat};
 use crate::theme::ThemePalette;
 
 const RUST_KEYWORDS: &[&str] = &[
+    // Rust
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
     "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
     "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
     "type", "unsafe", "use", "where", "while",
+    // C / C++ / JS / TS / Python / Go / Java / C#
+    "auto", "case", "catch", "class", "constexpr", "def", "default", "defer", "delete", "do",
+    "elif", "except", "export", "extends", "final", "finally", "from", "func", "function", "go",
+    "goto", "implements", "import", "include", "inline", "interface", "lambda", "namespace",
+    "new", "nil", "None", "null", "override", "package", "pass", "private", "protected", "public",
+    "raise", "range", "record", "select", "sizeof", "switch", "template", "this", "throw", "try",
+    "typedef", "typename", "undefined", "union", "using", "var", "virtual", "void", "with", "yield",
 ];
 
 const RUST_PRIMITIVES: &[&str] = &[
     "bool", "char", "str", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
     "u128", "usize", "f32", "f64", "Option", "Result", "String", "Vec", "HashMap", "HashSet",
     "Box", "Arc", "Rc", "Path", "PathBuf",
+    // Polyglot common built-in types
+    "int", "long", "short", "float", "double", "unsigned", "signed", "size_t", "uint8_t",
+    "uint16_t", "uint32_t", "uint64_t", "int32_t", "int64_t", "number", "string", "boolean",
+    "any", "unknown", "never", "Promise", "Array", "Record", "dict", "list", "tuple", "set",
+    "byte", "rune", "error", "Object", "List", "Map",
 ];
 
 pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -> LayoutJob {

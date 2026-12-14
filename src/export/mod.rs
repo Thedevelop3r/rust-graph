@@ -340,12 +340,14 @@ mod tests {
         let graph = ProjectGraph {
             root: PathBuf::from("."),
             name: "demo".into(),
+            has_rust_cargo: true,
             nodes: vec![
                 GraphNode {
                     id: 0,
                     title: "src/main.rs".into(),
                     subtitle: "demo".into(),
                     kind: NodeKind::Entry,
+                    language: crate::parser::SourceLanguage::Rust,
                     crate_name: "demo".into(),
                     module_path: "crate".into(),
                     file_path: PathBuf::from("src/main.rs"),
@@ -363,6 +365,7 @@ mod tests {
                     title: "src/lib.rs".into(),
                     subtitle: "demo".into(),
                     kind: NodeKind::File,
+                    language: crate::parser::SourceLanguage::Rust,
                     crate_name: "demo".into(),
                     module_path: "crate::lib".into(),
                     file_path: PathBuf::from("src/lib.rs"),

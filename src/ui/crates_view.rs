@@ -791,27 +791,29 @@ pub fn show_crates_view(
                                 action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
                                 close_menu = true;
                             }
-                            ui.separator();
-                            if ui.button(format!("▶ cargo check -p {}", k.name)).clicked() {
-                                action = Some(CratesAction::RunCargoForCrate {
-                                    kind: CargoRunKind::Check,
-                                    crate_name: k.name.clone(),
-                                });
-                                close_menu = true;
-                            }
-                            if ui.button(format!("▶ cargo clippy -p {}", k.name)).clicked() {
-                                action = Some(CratesAction::RunCargoForCrate {
-                                    kind: CargoRunKind::Clippy,
-                                    crate_name: k.name.clone(),
-                                });
-                                close_menu = true;
-                            }
-                            if ui.button(format!("▶ cargo test -p {}", k.name)).clicked() {
-                                action = Some(CratesAction::RunCargoForCrate {
-                                    kind: CargoRunKind::Test,
-                                    crate_name: k.name.clone(),
-                                });
-                                close_menu = true;
+                            if graph.has_rust_cargo {
+                                ui.separator();
+                                if ui.button(format!("▶ cargo check -p {}", k.name)).clicked() {
+                                    action = Some(CratesAction::RunCargoForCrate {
+                                        kind: CargoRunKind::Check,
+                                        crate_name: k.name.clone(),
+                                    });
+                                    close_menu = true;
+                                }
+                                if ui.button(format!("▶ cargo clippy -p {}", k.name)).clicked() {
+                                    action = Some(CratesAction::RunCargoForCrate {
+                                        kind: CargoRunKind::Clippy,
+                                        crate_name: k.name.clone(),
+                                    });
+                                    close_menu = true;
+                                }
+                                if ui.button(format!("▶ cargo test -p {}", k.name)).clicked() {
+                                    action = Some(CratesAction::RunCargoForCrate {
+                                        kind: CargoRunKind::Test,
+                                        crate_name: k.name.clone(),
+                                    });
+                                    close_menu = true;
+                                }
                             }
                             ui.separator();
                             if ui.button("Copy Crate Name & Version").clicked() {
