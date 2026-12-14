@@ -50,6 +50,7 @@ pub enum GitHistoryAction {
     FontSizeChanged,
     OpenCurrentInIde,
     OpenInEditor(String),
+    OpenGitOps,
 }
 
 fn diff_row_matches(row: &DiffRow, needle: &str, case_sensitive: bool) -> bool {
@@ -134,6 +135,24 @@ pub fn show_git_history_view(
                 {
                     state.scope = GitHistoryScope::SingleFile;
                     action = Some(GitHistoryAction::SwitchScope(GitHistoryScope::SingleFile));
+                }
+
+                ui.add_space(6.0);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("⎇ Branches & PRs")
+                                .strong()
+                                .color(palette.accent),
+                        )
+                        .fill(palette.accent_soft)
+                        .stroke(Stroke::new(1.0_f32, palette.accent)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Switch branches, fetch/pull, stash, or checkout internal & fork PRs")
+                    .clicked()
+                {
+                    action = Some(GitHistoryAction::OpenGitOps);
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -13,9 +13,12 @@ use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
 use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState};
 use crate::export::{ExportOptions, export_diagram_to_file};
 use crate::git::{
-    FileDiffStats, compute_diff_rows, current_branch, is_git_repo, list_branches,
-    load_commit_changed_files, load_commit_patch, load_file_at_commit, load_file_blame,
-    load_file_history, load_git_heatmap, load_git_heatmap_against, load_repo_history,
+    FileDiffStats, checkout_branch, compute_diff_rows, create_and_checkout_branch, current_branch,
+    delete_local_branch, fetch_and_checkout_pr, git_fetch_all, git_pull_current,
+    git_stage_all_and_commit, git_stash_pop, git_stash_push, is_git_repo, list_branches,
+    list_remote_branches, list_remotes, load_commit_changed_files, load_commit_patch,
+    load_file_at_commit, load_file_blame, load_file_history, load_git_heatmap,
+    load_git_heatmap_against, load_repo_history, working_tree_changes,
 };
 use crate::graph::analysis::{compute_audit, compute_blast_radius};
 use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
@@ -34,6 +37,7 @@ use crate::ui::crates_view::{CratesAction, CratesViewState, show_crates_view};
 use crate::ui::git_history_view::{
     GitHistoryAction, GitHistoryScope, GitHistoryState, show_git_history_view,
 };
+use crate::ui::git_ops_modal::{GitOpsAction, GitOpsModalState, GitOpsTab, show_git_ops_modal};
 use crate::ui::graph_canvas::{
     CanvasAction, CanvasCamera, GraphOverlayState, NodeContextMenu, show_graph_canvas,
 };
@@ -114,6 +118,19 @@ struct ParseJobResult {
     git_heatmap: HashMap<String, FileDiffStats>,
 }
 
+struct GitOpJobResult {
+    ok: bool,
+    toast: String,
+    output: String,
+    reload_workspace: bool,
+    branch: Option<String>,
+    local_branches: Vec<String>,
+    remote_branches: Vec<String>,
+    remotes: Vec<(String, String)>,
+    changes: Vec<(String, String)>,
+    heatmap: HashMap<String, FileDiffStats>,
+}
+
 pub struct RustGraphApp {
     settings: AppSettings,
     palette: ThemePalette,
@@ -169,6 +186,7 @@ pub struct RustGraphApp {
     // Modals & Drawers
     palette_state: CommandPaletteState,
     settings_modal: SettingsModalState,
+    git_ops_modal: GitOpsModalState,
     export_modal_open: bool,
     export_options: ExportOptions,
     show_diag_drawer: bool,
@@ -181,6 +199,8 @@ pub struct RustGraphApp {
     parse_rx: Receiver<Result<ParseJobResult, String>>,
     cargo_tx: Sender<CargoRunResult>,
     cargo_rx: Receiver<CargoRunResult>,
+    git_op_tx: Sender<GitOpJobResult>,
+    git_op_rx: Receiver<GitOpJobResult>,
     watcher_tx: Sender<Vec<PathBuf>>,
     watcher_rx: Receiver<Vec<PathBuf>>,
     _watcher: Option<ProjectWatcher>,
@@ -200,6 +220,7 @@ impl RustGraphApp {
 
         let (parse_tx, parse_rx) = unbounded();
         let (cargo_tx, cargo_rx) = unbounded();
+        let (git_op_tx, git_op_rx) = unbounded();
         let (watcher_tx, watcher_rx) = unbounded();
 
         Self {
@@ -247,6 +268,7 @@ impl RustGraphApp {
             crates_state: CratesViewState::default(),
             palette_state: CommandPaletteState::default(),
             settings_modal: SettingsModalState::default(),
+            git_ops_modal: GitOpsModalState::default(),
             export_modal_open: false,
             export_options: ExportOptions::default(),
             show_diag_drawer: false,
@@ -257,6 +279,8 @@ impl RustGraphApp {
             parse_rx,
             cargo_tx,
             cargo_rx,
+            git_op_tx,
+            git_op_rx,
             watcher_tx,
             watcher_rx,
             _watcher: None,
@@ -434,6 +458,33 @@ impl RustGraphApp {
             ));
             self.cargo_result = res;
             self.show_diag_drawer = true;
+            ctx.request_repaint();
+        }
+
+        while let Ok(res) = self.git_op_rx.try_recv() {
+            self.git_ops_modal.running = false;
+            self.git_ops_modal.running_label.clear();
+            self.git_branch = res.branch;
+            self.git_branches = res.local_branches;
+            self.git_ops_modal.remote_branches = res.remote_branches;
+            self.git_ops_modal.remotes = res.remotes;
+            self.git_ops_modal.changes = res.changes;
+            self.git_heatmap = res.heatmap;
+            if !res.output.is_empty() {
+                self.git_ops_modal.last_output = Some((res.ok, res.output));
+            }
+            if !res.toast.is_empty() {
+                self.show_toast(res.toast);
+            }
+            if res.ok && res.reload_workspace {
+                self.git_history.loaded_once = false;
+                if self.active_tab == MainTab::GitHistory {
+                    self.open_repo_git_history();
+                }
+                if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
+                    self.open_project(root);
+                }
+            }
             ctx.request_repaint();
         }
 
@@ -635,6 +686,129 @@ impl RustGraphApp {
         });
     }
 
+    fn open_git_ops_modal(&mut self, tab: GitOpsTab) {
+        self.git_ops_modal.open = true;
+        self.git_ops_modal.tab = tab;
+        self.run_git_op(GitOpsAction::RefreshMetadata);
+    }
+
+    fn run_git_op(&mut self, action: GitOpsAction) {
+        let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        if self.git_ops_modal.running {
+            return;
+        }
+        let label = match &action {
+            GitOpsAction::RefreshMetadata => "Refreshing Git status...".to_owned(),
+            GitOpsAction::CheckoutBranch { branch, .. } => format!("Switching to {branch}..."),
+            GitOpsAction::CreateBranch(b) => format!("Creating branch {b}..."),
+            GitOpsAction::DeleteBranch(b) => format!("Deleting branch {b}..."),
+            GitOpsAction::FetchAll => "Fetching all remotes...".to_owned(),
+            GitOpsAction::PullCurrent => "Pulling current branch...".to_owned(),
+            GitOpsAction::StashPush(_) => "Stashing changes...".to_owned(),
+            GitOpsAction::StashPop => "Popping stash...".to_owned(),
+            GitOpsAction::StageAllAndCommit(_) => "Staging & committing...".to_owned(),
+            GitOpsAction::FetchAndCheckoutPr { input, .. } => format!("Fetching PR {input}..."),
+        };
+        self.git_ops_modal.running = true;
+        self.git_ops_modal.running_label = label;
+
+        let tx = self.git_op_tx.clone();
+        thread::spawn(move || {
+            let (ok, toast, output, reload_workspace) = match action {
+                GitOpsAction::RefreshMetadata => (true, String::new(), String::new(), false),
+                GitOpsAction::CheckoutBranch { branch, is_remote } => {
+                    match checkout_branch(&root, &branch, is_remote) {
+                        Ok(out) => (
+                            true,
+                            format!("Switched to branch {branch}"),
+                            if out.is_empty() { format!("Switched to {branch}") } else { out },
+                            true,
+                        ),
+                        Err(e) => (false, format!("Switch failed: {e}"), e, false),
+                    }
+                }
+                GitOpsAction::CreateBranch(name) => {
+                    match create_and_checkout_branch(&root, &name, None) {
+                        Ok(out) => (
+                            true,
+                            format!("Created & switched to {name}"),
+                            if out.is_empty() { format!("Created branch {name}") } else { out },
+                            true,
+                        ),
+                        Err(e) => (false, format!("Create branch failed: {e}"), e, false),
+                    }
+                }
+                GitOpsAction::DeleteBranch(name) => match delete_local_branch(&root, &name, false) {
+                    Ok(out) => (true, format!("Deleted branch {name}"), out, false),
+                    Err(e) => (false, format!("Delete failed: {e}"), e, false),
+                },
+                GitOpsAction::FetchAll => match git_fetch_all(&root) {
+                    Ok(out) => (
+                        true,
+                        "Fetched all remotes".to_owned(),
+                        if out.is_empty() { "All remotes up to date.".to_owned() } else { out },
+                        false,
+                    ),
+                    Err(e) => (false, format!("Fetch failed: {e}"), e, false),
+                },
+                GitOpsAction::PullCurrent => match git_pull_current(&root) {
+                    Ok(out) => (true, "Pulled latest changes".to_owned(), out, true),
+                    Err(e) => (false, format!("Pull failed: {e}"), e, false),
+                },
+                GitOpsAction::StashPush(msg) => match git_stash_push(&root, &msg) {
+                    Ok(out) => (true, "Stashed working tree changes".to_owned(), out, true),
+                    Err(e) => (false, format!("Stash failed: {e}"), e, false),
+                },
+                GitOpsAction::StashPop => match git_stash_pop(&root) {
+                    Ok(out) => (true, "Restored latest stash".to_owned(), out, true),
+                    Err(e) => (false, format!("Stash pop failed: {e}"), e, false),
+                },
+                GitOpsAction::StageAllAndCommit(msg) => match git_stage_all_and_commit(&root, &msg) {
+                    Ok(out) => (true, "Committed changes".to_owned(), out, true),
+                    Err(e) => (false, format!("Commit failed: {e}"), e, false),
+                },
+                GitOpsAction::FetchAndCheckoutPr {
+                    input,
+                    remote,
+                    custom_local_branch,
+                } => match fetch_and_checkout_pr(
+                    &root,
+                    &input,
+                    &remote,
+                    custom_local_branch.as_deref(),
+                ) {
+                    Ok((branch_name, out)) => (
+                        true,
+                        format!("Checked out PR on branch {branch_name}"),
+                        if out.is_empty() {
+                            format!("Checked out {branch_name}")
+                        } else {
+                            out
+                        },
+                        true,
+                    ),
+                    Err(e) => (false, format!("PR checkout failed: {e}"), e, false),
+                },
+            };
+
+            let res = GitOpJobResult {
+                ok,
+                toast,
+                output,
+                reload_workspace,
+                branch: current_branch(&root),
+                local_branches: list_branches(&root),
+                remote_branches: list_remote_branches(&root),
+                remotes: list_remotes(&root),
+                changes: working_tree_changes(&root),
+                heatmap: load_git_heatmap(&root),
+            };
+            let _ = tx.send(res);
+        });
+    }
+
     fn show_top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_toolbar")
             .frame(
@@ -677,19 +851,35 @@ impl RustGraphApp {
 
                     if let Some(g) = &self.graph {
                         ui.separator();
-                        let proj_label = match &self.git_branch {
-                            Some(b) => format!("{}  ({b})", g.name),
-                            None => g.name.clone(),
-                        };
                         if ui
                             .add(
-                                egui::Button::new(RichText::new(proj_label).monospace().size(12.5))
+                                egui::Button::new(RichText::new(&g.name).monospace().strong().size(12.5))
                                     .fill(self.palette.elevated_bg),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text("Switch Project")
                             .clicked()
                         {
                             self.show_hub = !self.show_hub;
+                        }
+
+                        if let Some(br) = self.git_branch.clone()
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("⎇ {br}"))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(self.palette.accent),
+                                    )
+                                    .fill(self.palette.accent_soft)
+                                    .stroke(Stroke::new(0.8_f32, self.palette.accent)),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch branch, sync, or pull internal & fork PRs")
+                                .clicked()
+                        {
+                            self.open_git_ops_modal(GitOpsTab::Branches);
                         }
 
                         if !self.show_hub {
@@ -2964,6 +3154,9 @@ impl eframe::App for RustGraphApp {
                                         self.launch_ide_by_id(&ide.id, &root.join(rel), 1);
                                     }
                                 }
+                                GitHistoryAction::OpenGitOps => {
+                                    self.open_git_ops_modal(GitOpsTab::Branches);
+                                }
                             }
                         }
                     }
@@ -3130,6 +3323,17 @@ impl eframe::App for RustGraphApp {
                     }
                 }
             }
+
+        // Git Operations, Branches & Pull Requests Modal
+        if let Some(git_act) = show_git_ops_modal(
+            ctx,
+            &mut self.git_ops_modal,
+            self.git_branch.as_deref(),
+            &self.git_branches,
+            &self.palette,
+        ) {
+            self.run_git_op(git_act);
+        }
 
         // Full Settings Modal
         if let Some(act) = show_settings_modal(

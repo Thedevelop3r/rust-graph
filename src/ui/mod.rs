@@ -3,6 +3,7 @@ pub mod code_editor;
 pub mod components;
 pub mod crates_view;
 pub mod git_history_view;
+pub mod git_ops_modal;
 pub mod graph_canvas;
 pub mod graph_views;
 pub mod modals;

@@ -11,16 +11,35 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn git_cmd(root: &Path, args: &[&str]) -> Option<String> {
+    git_cmd_result(root, args).ok()
+}
+
+pub fn git_cmd_result(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(root).args(args);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = cmd.output().ok()?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to invoke git: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if output.status.success() {
-        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        if stdout.trim().is_empty() && !stderr.trim().is_empty() {
+            Ok(stderr)
+        } else {
+            Ok(stdout)
+        }
     } else {
-        None
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim().to_owned()
+        } else if !stdout.trim().is_empty() {
+            stdout.trim().to_owned()
+        } else {
+            format!("git {:?} exited with {}", args, output.status)
+        };
+        Err(msg)
     }
 }
 
@@ -459,6 +478,290 @@ pub fn compute_diff_rows(old: &str, new: &str) -> Vec<DiffRow> {
     rows
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrTarget {
+    /// Standard Pull Request by numeric ID (GitHub `pull/<id>/head`, works for internal & fork PRs)
+    PullRequest {
+        remote_or_url: Option<String>,
+        number: u64,
+        is_gitlab_mr: bool,
+    },
+    /// Direct fork repository + branch (e.g. `https://github.com/user/repo/tree/my-branch`)
+    ForkBranch {
+        repo_url: String,
+        owner: String,
+        branch: String,
+    },
+}
+
+/// Parses a PR `#id`, GitHub PR URL, GitLab MR URL, or Fork branch URL into a structured `PrTarget`.
+pub fn parse_pr_input(raw: &str) -> Result<PrTarget, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("Enter a PR #ID, GitHub/GitLab PR URL, or fork branch URL.".to_owned());
+    }
+
+    // 1. Plain PR number: "123" or "#123" or "PR-123" / "pr/123"
+    let stripped_num = s
+        .trim_start_matches('#')
+        .trim_start_matches("PR-")
+        .trim_start_matches("pr-")
+        .trim_start_matches("PR#")
+        .trim_start_matches("pr#")
+        .trim_start_matches("pull/");
+    if !stripped_num.is_empty() && stripped_num.chars().all(|c| c.is_ascii_digit()) {
+        let num = stripped_num
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid PR number: {s}"))?;
+        return Ok(PrTarget::PullRequest {
+            remote_or_url: None,
+            number: num,
+            is_gitlab_mr: false,
+        });
+    }
+
+    // 2. URL forms (GitHub PR, GitLab MR, or Fork /tree/<branch>)
+    if s.starts_with("http://") || s.starts_with("https://") {
+        let clean = s.split(['?', '#']).next().unwrap_or(s).trim_end_matches('/');
+
+        // GitHub PR: https://github.com/owner/repo/pull/123[/files]
+        if let Some((repo_part, tail)) = clean.split_once("/pull/") {
+            let num_str = tail.split('/').next().unwrap_or("");
+            if let Ok(num) = num_str.parse::<u64>() {
+                let repo_url = if repo_part.ends_with(".git") {
+                    repo_part.to_owned()
+                } else {
+                    format!("{repo_part}.git")
+                };
+                return Ok(PrTarget::PullRequest {
+                    remote_or_url: Some(repo_url),
+                    number: num,
+                    is_gitlab_mr: false,
+                });
+            }
+        }
+
+        // GitLab MR: https://gitlab.com/group/repo/-/merge_requests/45
+        if let Some((repo_part, tail)) = clean.split_once("/-/merge_requests/") {
+            let num_str = tail.split('/').next().unwrap_or("");
+            if let Ok(num) = num_str.parse::<u64>() {
+                let repo_url = if repo_part.ends_with(".git") {
+                    repo_part.to_owned()
+                } else {
+                    format!("{repo_part}.git")
+                };
+                return Ok(PrTarget::PullRequest {
+                    remote_or_url: Some(repo_url),
+                    number: num,
+                    is_gitlab_mr: true,
+                });
+            }
+        }
+
+        // Fork branch URL: https://github.com/forkuser/repo/tree/feature/my-branch
+        if let Some((repo_part, branch)) = clean.split_once("/tree/")
+            && !branch.is_empty()
+        {
+            let parts: Vec<&str> = repo_part.split('/').collect();
+            let owner = parts
+                .len()
+                .checked_sub(2)
+                .and_then(|i| parts.get(i))
+                .copied()
+                .unwrap_or("fork")
+                .to_owned();
+            let repo_url = if repo_part.ends_with(".git") {
+                repo_part.to_owned()
+            } else {
+                format!("{repo_part}.git")
+            };
+            return Ok(PrTarget::ForkBranch {
+                repo_url,
+                owner,
+                branch: branch.to_owned(),
+            });
+        }
+    }
+
+    Err(format!(
+        "Unrecognized PR/fork format: '{s}'. Use #123, a GitHub/GitLab PR URL, or a fork /tree/<branch> URL."
+    ))
+}
+
+pub fn list_remote_branches(root: &Path) -> Vec<String> {
+    if !is_git_repo(root) {
+        return Vec::new();
+    }
+    let Some(out) = git_cmd(root, &["branch", "-r", "--format=%(refname:short)"]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.ends_with("/HEAD") && !s.contains(" -> "))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub fn list_remotes(root: &Path) -> Vec<(String, String)> {
+    if !is_git_repo(root) {
+        return Vec::new();
+    }
+    let Some(out) = git_cmd(root, &["remote", "-v"]) else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(name), Some(url)) = (parts.next(), parts.next())
+            && !seen.iter().any(|(n, _)| n == name)
+        {
+            seen.push((name.to_owned(), url.to_owned()));
+        }
+    }
+    seen
+}
+
+pub fn working_tree_changes(root: &Path) -> Vec<(String, String)> {
+    if !is_git_repo(root) {
+        return Vec::new();
+    }
+    let Some(out) = git_cmd(root, &["status", "--porcelain"]) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter(|l| l.len() >= 4)
+        .map(|l| {
+            let code = l[..2].trim().to_owned();
+            let path = l[3..].trim().trim_matches('"').replace('\\', "/");
+            (if code.is_empty() { "M".to_owned() } else { code }, path)
+        })
+        .collect()
+}
+
+pub fn checkout_branch(root: &Path, branch: &str, is_remote: bool) -> Result<String, String> {
+    if is_remote {
+        // If a matching local branch already exists, switch to it; otherwise create tracking branch
+        let local_name = branch
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .unwrap_or(branch);
+        if git_cmd(root, &["show-ref", "--verify", &format!("refs/heads/{local_name}")]).is_some() {
+            git_cmd_result(root, &["checkout", local_name])
+        } else {
+            git_cmd_result(root, &["checkout", "-b", local_name, "--track", branch])
+        }
+    } else {
+        git_cmd_result(root, &["checkout", branch])
+    }
+}
+
+pub fn create_and_checkout_branch(
+    root: &Path,
+    new_branch: &str,
+    start_point: Option<&str>,
+) -> Result<String, String> {
+    let trimmed = new_branch.trim();
+    if trimmed.is_empty() {
+        return Err("Branch name cannot be empty.".to_owned());
+    }
+    if let Some(sp) = start_point.filter(|s| !s.trim().is_empty()) {
+        git_cmd_result(root, &["checkout", "-b", trimmed, sp.trim()])
+    } else {
+        git_cmd_result(root, &["checkout", "-b", trimmed])
+    }
+}
+
+pub fn delete_local_branch(root: &Path, branch: &str, force: bool) -> Result<String, String> {
+    let flag = if force { "-D" } else { "-d" };
+    git_cmd_result(root, &["branch", flag, branch])
+}
+
+pub fn git_fetch_all(root: &Path) -> Result<String, String> {
+    git_cmd_result(root, &["fetch", "--all", "--prune"])
+}
+
+pub fn git_pull_current(root: &Path) -> Result<String, String> {
+    git_cmd_result(root, &["pull", "--ff-only"])
+}
+
+pub fn git_stash_push(root: &Path, message: &str) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        git_cmd_result(root, &["stash", "push", "-u"])
+    } else {
+        git_cmd_result(root, &["stash", "push", "-u", "-m", msg])
+    }
+}
+
+pub fn git_stash_pop(root: &Path) -> Result<String, String> {
+    git_cmd_result(root, &["stash", "pop"])
+}
+
+pub fn git_stage_all_and_commit(root: &Path, message: &str) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("Commit message cannot be empty.".to_owned());
+    }
+    git_cmd_result(root, &["add", "-A"])?;
+    git_cmd_result(root, &["commit", "-m", msg])
+}
+
+/// Fetches and checks out an internal PR, fork PR, GitLab MR, or direct fork branch.
+pub fn fetch_and_checkout_pr(
+    root: &Path,
+    input: &str,
+    default_remote: &str,
+    custom_local_branch: Option<&str>,
+) -> Result<(String, String), String> {
+    let target = parse_pr_input(input)?;
+    let remote_fallback = if default_remote.trim().is_empty() {
+        "origin"
+    } else {
+        default_remote.trim()
+    };
+
+    let (source, remote_ref, default_branch_name) = match target {
+        PrTarget::PullRequest {
+            remote_or_url,
+            number,
+            is_gitlab_mr,
+        } => {
+            let src = remote_or_url.unwrap_or_else(|| remote_fallback.to_owned());
+            if is_gitlab_mr {
+                (src, format!("refs/merge-requests/{number}/head"), format!("mr-{number}"))
+            } else {
+                (src, format!("pull/{number}/head"), format!("pr-{number}"))
+            }
+        }
+        PrTarget::ForkBranch {
+            repo_url,
+            owner,
+            branch,
+        } => {
+            let safe_branch = branch.replace('/', "-");
+            (
+                repo_url,
+                format!("refs/heads/{branch}"),
+                format!("fork/{owner}-{safe_branch}"),
+            )
+        }
+    };
+
+    let local_branch = custom_local_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or(default_branch_name);
+
+    let refspec = format!("+{remote_ref}:refs/heads/{local_branch}");
+    let fetch_out = git_cmd_result(root, &["fetch", &source, &refspec])?;
+    let co_out = git_cmd_result(root, &["checkout", &local_branch])?;
+    Ok((
+        local_branch,
+        format!("{}\n{}", fetch_out.trim(), co_out.trim()).trim().to_owned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,5 +774,49 @@ mod tests {
         assert!(rows.iter().any(|r| r.kind == DiffRowKind::Modified));
         assert!(rows.iter().any(|r| r.kind == DiffRowKind::Added));
         assert!(rows.iter().any(|r| r.kind == DiffRowKind::Equal));
+    }
+
+    #[test]
+    fn parses_pr_ids_urls_and_fork_branches() {
+        assert_eq!(
+            parse_pr_input("#42").unwrap(),
+            PrTarget::PullRequest {
+                remote_or_url: None,
+                number: 42,
+                is_gitlab_mr: false,
+            }
+        );
+        assert_eq!(
+            parse_pr_input("108").unwrap(),
+            PrTarget::PullRequest {
+                remote_or_url: None,
+                number: 108,
+                is_gitlab_mr: false,
+            }
+        );
+        assert_eq!(
+            parse_pr_input("https://github.com/rust-lang/rust/pull/12345/files").unwrap(),
+            PrTarget::PullRequest {
+                remote_or_url: Some("https://github.com/rust-lang/rust.git".to_owned()),
+                number: 12345,
+                is_gitlab_mr: false,
+            }
+        );
+        assert_eq!(
+            parse_pr_input("https://gitlab.com/org/proj/-/merge_requests/77").unwrap(),
+            PrTarget::PullRequest {
+                remote_or_url: Some("https://gitlab.com/org/proj.git".to_owned()),
+                number: 77,
+                is_gitlab_mr: true,
+            }
+        );
+        assert_eq!(
+            parse_pr_input("https://github.com/alice/my-repo/tree/fix/parser").unwrap(),
+            PrTarget::ForkBranch {
+                repo_url: "https://github.com/alice/my-repo.git".to_owned(),
+                owner: "alice".to_owned(),
+                branch: "fix/parser".to_owned(),
+            }
+        );
     }
 }
