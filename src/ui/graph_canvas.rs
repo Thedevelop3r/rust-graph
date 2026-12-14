@@ -364,6 +364,21 @@ pub fn show_graph_canvas(
 ) -> Option<CanvasAction> {
     let mut action = None;
 
+    // Native scrollable widget-based analytics views (Health Ledger, API Surface, Dossier)
+    // must render before allocating a full-canvas click_and_drag surface.
+    if overlays.view_mode.is_widget_view() {
+        return crate::ui::analytics_views::show_widget_analytics_view(
+            ui,
+            overlays.view_mode,
+            graph,
+            selected_node,
+            &mut overlays.alt_views,
+            audit,
+            git_heatmap,
+            palette,
+        );
+    }
+
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
 
@@ -418,7 +433,7 @@ pub fn show_graph_canvas(
             settings,
             palette,
         );
-        if !matches!(mode, GraphViewMode::Treemap | GraphViewMode::RadialChord) {
+        if mode.uses_zoom_controls() {
             draw_zoom_controls(ui, rect, camera, graph, settings, palette);
         }
         return alt_action.or(action);

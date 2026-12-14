@@ -26,21 +26,70 @@ pub enum GraphViewMode {
     ModMindMap,
     RadialChord,
     Traits,
+    // Additional graph flow views
+    SankeyFlow,
+    PrDiffImpact,
+    ErrorFlow,
+    AsyncTopology,
+    // Non-graph & analytics views
+    DepMatrix,
+    Sunburst,
+    FlameIcicle,
+    CodeCity,
+    HotspotQuadrant,
+    HealthLedger,
+    ApiSurface,
+    Dossier,
 }
 
 impl GraphViewMode {
-    pub fn all() -> &'static [Self] {
+    pub fn graph_modes() -> &'static [Self] {
         &[
             Self::Architecture,
             Self::Containers,
             Self::ExecutionStory,
             Self::Swimlanes,
-            Self::Treemap,
             Self::DataModel,
             Self::ModMindMap,
             Self::RadialChord,
             Self::Traits,
+            Self::SankeyFlow,
+            Self::PrDiffImpact,
+            Self::ErrorFlow,
+            Self::AsyncTopology,
         ]
+    }
+
+    pub fn non_graph_modes() -> &'static [Self] {
+        &[
+            Self::Treemap,
+            Self::DepMatrix,
+            Self::Sunburst,
+            Self::FlameIcicle,
+            Self::CodeCity,
+            Self::HotspotQuadrant,
+            Self::HealthLedger,
+            Self::ApiSurface,
+            Self::Dossier,
+        ]
+    }
+
+    pub fn is_widget_view(self) -> bool {
+        matches!(self, Self::HealthLedger | Self::ApiSurface | Self::Dossier)
+    }
+
+    pub fn uses_zoom_controls(self) -> bool {
+        !matches!(
+            self,
+            Self::Treemap
+                | Self::RadialChord
+                | Self::Sunburst
+                | Self::FlameIcicle
+                | Self::HotspotQuadrant
+                | Self::HealthLedger
+                | Self::ApiSurface
+                | Self::Dossier
+        )
     }
 
     pub fn label(self) -> &'static str {
@@ -54,6 +103,18 @@ impl GraphViewMode {
             Self::ModMindMap => "Mod Tree",
             Self::RadialChord => "Radial",
             Self::Traits => "Traits",
+            Self::SankeyFlow => "Sankey Flow",
+            Self::PrDiffImpact => "PR Diff Impact",
+            Self::ErrorFlow => "Error Flow",
+            Self::AsyncTopology => "Async / Concur.",
+            Self::DepMatrix => "Dep Matrix",
+            Self::Sunburst => "Sunburst",
+            Self::FlameIcicle => "Flame / Icicle",
+            Self::CodeCity => "Code City 2.5D",
+            Self::HotspotQuadrant => "Hotspot Plot",
+            Self::HealthLedger => "Health Ledger",
+            Self::ApiSurface => "API Surface",
+            Self::Dossier => "Dossier Brief",
         }
     }
 }
@@ -78,7 +139,7 @@ impl TreemapColorBy {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AltViewsState {
     pub expanded_crates: HashSet<String>,
     pub treemap_color_by: TreemapColorBy,
@@ -88,6 +149,38 @@ pub struct AltViewsState {
     pub story_root_node: Option<usize>,
     pub data_model_crate_filter: Option<String>,
     pub radial_hovered: Option<usize>,
+    // Analytics & non-graph view states
+    pub sunburst_drill_crate: Option<String>,
+    pub icicle_drill_crate: Option<String>,
+    pub dsm_by_folder: bool,
+    pub ledger_sort_col: usize,
+    pub ledger_sort_desc: bool,
+    pub ledger_filter: String,
+    pub api_filter: String,
+    pub api_crate_filter: Option<String>,
+}
+
+impl Default for AltViewsState {
+    fn default() -> Self {
+        Self {
+            expanded_crates: HashSet::new(),
+            treemap_color_by: TreemapColorBy::default(),
+            treemap_drill_crate: None,
+            treemap_cache_key: (0, 0, 0, None),
+            treemap_cached_tiles: Vec::new(),
+            story_root_node: None,
+            data_model_crate_filter: None,
+            radial_hovered: None,
+            sunburst_drill_crate: None,
+            icicle_drill_crate: None,
+            dsm_by_folder: false,
+            ledger_sort_col: 2, // default sort by Complexity descending
+            ledger_sort_desc: true,
+            ledger_filter: String::new(),
+            api_filter: String::new(),
+            api_crate_filter: None,
+        }
+    }
 }
 
 /// Dispatches rendering for the 7 new human-readable visualization modes inside `rect`.
@@ -173,7 +266,31 @@ pub fn show_alt_graph_view(
             state,
             palette,
         ),
-        GraphViewMode::Architecture | GraphViewMode::Traits => None,
+        GraphViewMode::SankeyFlow
+        | GraphViewMode::PrDiffImpact
+        | GraphViewMode::ErrorFlow
+        | GraphViewMode::AsyncTopology
+        | GraphViewMode::DepMatrix
+        | GraphViewMode::Sunburst
+        | GraphViewMode::FlameIcicle
+        | GraphViewMode::CodeCity
+        | GraphViewMode::HotspotQuadrant => crate::ui::analytics_views::show_canvas_analytics_view(
+            ui,
+            rect,
+            response,
+            mode,
+            graph,
+            camera,
+            selected_node,
+            state,
+            git_heatmap,
+            palette,
+        ),
+        GraphViewMode::Architecture
+        | GraphViewMode::Traits
+        | GraphViewMode::HealthLedger
+        | GraphViewMode::ApiSurface
+        | GraphViewMode::Dossier => None,
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod analytics_views;
 pub mod code_editor;
 pub mod components;
 pub mod crates_view;

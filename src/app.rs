@@ -1016,13 +1016,13 @@ impl RustGraphApp {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     section_kicker(ui, "GRAPH VIEWS", &self.palette);
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
 
-                    for &mode in GraphViewMode::all() {
+                    for &mode in GraphViewMode::graph_modes() {
                         let active = self.overlays.view_mode == mode;
                         let btn = egui::Button::new(
                             RichText::new(mode.label())
-                                .size(12.5)
+                                .size(12.0)
                                 .strong()
                                 .color(if active {
                                     self.palette.accent
@@ -1040,7 +1040,51 @@ impl RustGraphApp {
                         } else {
                             Stroke::NONE
                         })
-                        .min_size(egui::vec2(ui.available_width(), 28.0));
+                        .min_size(egui::vec2(ui.available_width(), 25.0));
+
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                            && !active
+                        {
+                            self.overlays.view_mode = mode;
+                            self.camera.pan = egui::vec2(18.0, 20.0);
+                            self.camera.zoom = 0.92;
+                            self.camera.target_pan = None;
+                            self.camera.target_zoom = None;
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    section_kicker(ui, "NON-GRAPH & ANALYTICS", &self.palette);
+                    ui.add_space(4.0);
+
+                    for &mode in GraphViewMode::non_graph_modes() {
+                        let active = self.overlays.view_mode == mode;
+                        let btn = egui::Button::new(
+                            RichText::new(mode.label())
+                                .size(12.0)
+                                .strong()
+                                .color(if active {
+                                    self.palette.accent
+                                } else {
+                                    self.palette.text_secondary
+                                }),
+                        )
+                        .fill(if active {
+                            self.palette.accent_soft
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, self.palette.accent)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .min_size(egui::vec2(ui.available_width(), 25.0));
 
                         if ui
                             .add(btn)
@@ -1171,6 +1215,60 @@ impl RustGraphApp {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("Double-click any node to re-root the story.")
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            );
+                        }
+                        GraphViewMode::DepMatrix => {
+                            section_kicker(ui, "MATRIX GROUPING", &self.palette);
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut self.overlays.alt_views.dsm_by_folder,
+                                "Group by Folder",
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Red cells above diagonal indicate circular dependencies.")
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            );
+                        }
+                        GraphViewMode::Sunburst => {
+                            section_kicker(ui, "SUNBURST", &self.palette);
+                            ui.add_space(4.0);
+                            if self.overlays.alt_views.sunburst_drill_crate.is_some()
+                                && ui
+                                    .add(
+                                        egui::Button::new("Reset Zoom")
+                                            .min_size(egui::vec2(ui.available_width(), 25.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                self.overlays.alt_views.sunburst_drill_crate = None;
+                            }
+                            ui.label(
+                                RichText::new("Click inner ring to drill into crate; click center to zoom out.")
+                                    .small()
+                                    .color(self.palette.text_muted),
+                            );
+                        }
+                        GraphViewMode::FlameIcicle => {
+                            section_kicker(ui, "FLAME / ICICLE", &self.palette);
+                            ui.add_space(4.0);
+                            if self.overlays.alt_views.icicle_drill_crate.is_some()
+                                && ui
+                                    .add(
+                                        egui::Button::new("Reset Zoom")
+                                            .min_size(egui::vec2(ui.available_width(), 25.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                self.overlays.alt_views.icicle_drill_crate = None;
+                            }
+                            ui.label(
+                                RichText::new("Click any crate bar to zoom in; double-click a file bar to open.")
                                     .small()
                                     .color(self.palette.text_muted),
                             );
