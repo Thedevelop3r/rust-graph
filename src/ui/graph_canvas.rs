@@ -18,6 +18,8 @@ pub struct IncrementalExplorerState {
     pub active: bool,
     pub visible_nodes: HashSet<usize>,
     pub history: Vec<HashSet<usize>>,
+    pub saved_positions: HashMap<usize, Pos2>,
+    pub return_view_mode: Option<GraphViewMode>,
     pub center_node: Option<usize>,
     pub depth_steps: usize,
     pub label: String,
@@ -58,21 +60,24 @@ impl IncrementalExplorerState {
         vis.extend(&callers);
         vis.extend(&callees);
 
-        // Clean local 3-column layout: Callers | Center | Callees
+        // Save original positions before repositioning so exiting restores the full layout
         let col_gap = card_w + 130.0;
         let row_gap = 195.0;
         if let Some(center) = graph.nodes.get_mut(node_id) {
+            self.saved_positions.entry(node_id).or_insert(center.pos);
             center.pos = Pos2::new(0.0, 0.0);
         }
         let caller_start_y = -((callers.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
         for (i, &cid) in callers.iter().enumerate() {
             if let Some(n) = graph.nodes.get_mut(cid) {
+                self.saved_positions.entry(cid).or_insert(n.pos);
                 n.pos = Pos2::new(-col_gap, caller_start_y + i as f32 * row_gap);
             }
         }
         let callee_start_y = -((callees.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
         for (i, &tid) in callees.iter().enumerate() {
             if let Some(n) = graph.nodes.get_mut(tid) {
+                self.saved_positions.entry(tid).or_insert(n.pos);
                 n.pos = Pos2::new(col_gap, callee_start_y + i as f32 * row_gap);
             }
         }
@@ -153,6 +158,7 @@ impl IncrementalExplorerState {
         let start_in_y = base_pos.y - ((new_in.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
         for (i, &nid) in new_in.iter().enumerate() {
             if let Some(n) = graph.nodes.get_mut(nid) {
+                self.saved_positions.entry(nid).or_insert(n.pos);
                 n.pos = Pos2::new(base_pos.x - col_gap, start_in_y + i as f32 * row_gap);
             }
             self.visible_nodes.insert(nid);
@@ -160,6 +166,7 @@ impl IncrementalExplorerState {
         let start_out_y = base_pos.y - ((new_out.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
         for (i, &nid) in new_out.iter().enumerate() {
             if let Some(n) = graph.nodes.get_mut(nid) {
+                self.saved_positions.entry(nid).or_insert(n.pos);
                 n.pos = Pos2::new(base_pos.x + col_gap, start_out_y + i as f32 * row_gap);
             }
             self.visible_nodes.insert(nid);
@@ -182,10 +189,23 @@ impl IncrementalExplorerState {
         }
     }
 
+    pub fn exit_and_restore(&mut self, graph: &mut ProjectGraph) -> Option<GraphViewMode> {
+        for (nid, orig_pos) in self.saved_positions.drain() {
+            if let Some(n) = graph.nodes.get_mut(nid) {
+                n.pos = orig_pos;
+            }
+        }
+        let prev_mode = self.return_view_mode.take();
+        self.exit();
+        prev_mode
+    }
+
     pub fn exit(&mut self) {
         self.active = false;
         self.visible_nodes.clear();
         self.history.clear();
+        self.saved_positions.clear();
+        self.return_view_mode = None;
         self.center_node = None;
         self.depth_steps = 0;
         self.label.clear();
@@ -341,6 +361,8 @@ pub enum CanvasAction {
     IncrementalIsolateOneLayer(usize),
     IncrementalExpandOneLayer(usize),
     IncrementalExploreCrate(String),
+    IncrementalStepBack,
+    IncrementalExit,
     ViewGitHistory(String),
     CopyPath(String),
     RevealInExplorer(PathBuf),
@@ -987,6 +1009,89 @@ pub fn show_graph_canvas(
         .then_some(&overlays.incremental.visible_nodes);
     draw_minimap(ui, &painter, rect, graph, active_subset, camera, card_w, palette);
     draw_zoom_controls(ui, rect, camera, graph, active_subset, settings, palette);
+
+    // Prominent floating Incremental Exploration bar at the top of the canvas
+    // so users always have immediate one-click "← Back" and "Exit to Full Graph" navigation.
+    if overlays.incremental.active {
+        let inc_label = overlays.incremental.label.clone();
+        let vis_count = overlays.incremental.visible_nodes.len();
+        let has_history = !overlays.incremental.history.is_empty();
+        let sel_id = *selected_node;
+        egui::Area::new(egui::Id::new("incremental_floating_bar"))
+            .fixed_pos(Pos2::new(rect.min.x + 14.0, rect.min.y + 12.0))
+            .constrain_to(rect)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(palette.elevated_bg)
+                    .stroke(Stroke::new(1.2_f32, palette.accent))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let back_lbl = if has_history {
+                                "← Step Back"
+                            } else {
+                                "← Back to Previous View"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(back_lbl)
+                                            .strong()
+                                            .color(palette.on_accent()),
+                                    )
+                                    .fill(palette.accent)
+                                    .stroke(Stroke::NONE),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Step back one layer, or return to the previous full view (Alt+Left)")
+                                .clicked()
+                            {
+                                action = Some(if has_history {
+                                    CanvasAction::IncrementalStepBack
+                                } else {
+                                    CanvasAction::IncrementalExit
+                                });
+                            }
+
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "1-Layer Focus: {}  ({} nodes)",
+                                    truncate(&inc_label, 28),
+                                    vis_count
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(palette.text_primary),
+                            );
+
+                            if let Some(sid) = sel_id
+                                && ui
+                                    .small_button("+1 Layer")
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Expand direct connections of the selected node")
+                                    .clicked()
+                            {
+                                action = Some(CanvasAction::IncrementalExpandOneLayer(sid));
+                            }
+
+                            if has_history
+                                && ui
+                                    .small_button(
+                                        egui::RichText::new("Exit to Full Graph ×")
+                                            .color(palette.error),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                action = Some(CanvasAction::IncrementalExit);
+                            }
+                        });
+                    });
+            });
+    }
 
     // Floating Left/Right-Click Context Menu ("Open With" as #1 option!)
     if let Some(menu) = context_menu.clone()

@@ -297,6 +297,28 @@ impl RustGraphApp {
         self.toast = Some((msg.into(), Instant::now()));
     }
 
+    fn exit_incremental_mode(&mut self) {
+        let prev_mode = if let Some(g_arc) = &mut self.graph {
+            let g = Arc::make_mut(g_arc);
+            self.overlays.incremental.exit_and_restore(g)
+        } else {
+            let m = self.overlays.incremental.return_view_mode.take();
+            self.overlays.incremental.exit();
+            m
+        };
+        if let Some(mode) = prev_mode {
+            self.overlays.view_mode = mode;
+        }
+        if self.overlays.view_mode == GraphViewMode::Architecture {
+            self.needs_initial_fit = true;
+        } else {
+            self.camera.pan = egui::vec2(18.0, 20.0);
+            self.camera.zoom = 0.92;
+            self.camera.target_pan = None;
+            self.camera.target_zoom = None;
+        }
+    }
+
     fn open_project(&mut self, input_path: PathBuf) {
         let root = normalize_project_root(&input_path);
         if !root.exists() {
@@ -1825,6 +1847,9 @@ impl RustGraphApp {
             self.open_git_history_for(rel);
         }
         if let Some(nid) = isolate_one_layer_id {
+            if !self.overlays.incremental.active {
+                self.overlays.incremental.return_view_mode = Some(self.overlays.view_mode);
+            }
             self.active_tab = MainTab::Graph;
             self.overlays.view_mode = GraphViewMode::Architecture;
             self.selected_node = Some(nid);
@@ -2245,8 +2270,7 @@ impl RustGraphApp {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.overlays.incremental.exit();
-                            self.needs_initial_fit = true;
+                            self.exit_incremental_mode();
                         }
                         ui.add_space(10.0);
                         ui.separator();
@@ -2637,6 +2661,9 @@ impl RustGraphApp {
             self.overlays.blast_radius_active = true;
         }
         if let Some(nid) = isolate_layer_node {
+            if !self.overlays.incremental.active {
+                self.overlays.incremental.return_view_mode = Some(self.overlays.view_mode);
+            }
             self.overlays.view_mode = GraphViewMode::Architecture;
             self.selected_node = Some(nid);
             let card_w = self.settings.node_density.card_width();
@@ -2808,6 +2835,24 @@ impl eframe::App for RustGraphApp {
                 self.active_tab = MainTab::Crates;
             } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Num5)) {
                 self.active_tab = MainTab::Symbols;
+            }
+        }
+        if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::ArrowLeft))
+            && self.active_tab == MainTab::Graph
+            && self.overlays.incremental.active
+        {
+            if self.overlays.incremental.step_back() {
+                if let Some(g) = &self.graph {
+                    let card_w = self.settings.node_density.card_width();
+                    self.camera.fit_subset(
+                        self.last_canvas_rect,
+                        g,
+                        Some(&self.overlays.incremental.visible_nodes),
+                        card_w,
+                    );
+                }
+            } else {
+                self.exit_incremental_mode();
             }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -3045,6 +3090,10 @@ impl eframe::App for RustGraphApp {
                                         crate::ui::modals::SettingsTab::ExternalIdes;
                                 }
                                 CanvasAction::IncrementalIsolateOneLayer(nid) => {
+                                    if !self.overlays.incremental.active {
+                                        self.overlays.incremental.return_view_mode =
+                                            Some(self.overlays.view_mode);
+                                    }
                                     self.overlays.view_mode = GraphViewMode::Architecture;
                                     self.selected_node = Some(nid);
                                     let card_w = self.settings.node_density.card_width();
@@ -3062,6 +3111,10 @@ impl eframe::App for RustGraphApp {
                                     }
                                 }
                                 CanvasAction::IncrementalExpandOneLayer(nid) => {
+                                    if !self.overlays.incremental.active {
+                                        self.overlays.incremental.return_view_mode =
+                                            Some(self.overlays.view_mode);
+                                    }
                                     self.overlays.view_mode = GraphViewMode::Architecture;
                                     let card_w = self.settings.node_density.card_width();
                                     if let Some(g_arc) = &mut self.graph {
@@ -3082,6 +3135,10 @@ impl eframe::App for RustGraphApp {
                                     }
                                 }
                                 CanvasAction::IncrementalExploreCrate(crate_name) => {
+                                    if !self.overlays.incremental.active {
+                                        self.overlays.incremental.return_view_mode =
+                                            Some(self.overlays.view_mode);
+                                    }
                                     self.overlays.view_mode = GraphViewMode::Architecture;
                                     let card_w = self.settings.node_density.card_width();
                                     if let Some(g_arc) = &mut self.graph {
@@ -3103,6 +3160,24 @@ impl eframe::App for RustGraphApp {
                                             ));
                                         }
                                     }
+                                }
+                                CanvasAction::IncrementalStepBack => {
+                                    if self.overlays.incremental.step_back() {
+                                        if let Some(g) = &self.graph {
+                                            let card_w = self.settings.node_density.card_width();
+                                            self.camera.fit_subset(
+                                                self.last_canvas_rect,
+                                                g,
+                                                Some(&self.overlays.incremental.visible_nodes),
+                                                card_w,
+                                            );
+                                        }
+                                    } else {
+                                        self.exit_incremental_mode();
+                                    }
+                                }
+                                CanvasAction::IncrementalExit => {
+                                    self.exit_incremental_mode();
                                 }
                             }
                         }
