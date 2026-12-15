@@ -119,6 +119,7 @@ struct ParseJobResult {
 }
 
 struct GitOpJobResult {
+    epoch: u64,
     ok: bool,
     toast: String,
     output: String,
@@ -198,11 +199,14 @@ pub struct RustGraphApp {
     cargo_running: bool,
     cargo_result: CargoRunResult,
 
-    // Background workers & watcher
-    parse_tx: Sender<Result<ParseJobResult, String>>,
-    parse_rx: Receiver<Result<ParseJobResult, String>>,
-    cargo_tx: Sender<CargoRunResult>,
-    cargo_rx: Receiver<CargoRunResult>,
+    // Background workers & watcher (monotonic epochs drop stale results across workspace switches)
+    workspace_epoch: u64,
+    cargo_epoch: u64,
+    git_op_epoch: u64,
+    parse_tx: Sender<(u64, Result<ParseJobResult, String>)>,
+    parse_rx: Receiver<(u64, Result<ParseJobResult, String>)>,
+    cargo_tx: Sender<(u64, CargoRunResult)>,
+    cargo_rx: Receiver<(u64, CargoRunResult)>,
     git_op_tx: Sender<GitOpJobResult>,
     git_op_rx: Receiver<GitOpJobResult>,
     watcher_tx: Sender<Vec<PathBuf>>,
@@ -285,6 +289,9 @@ impl RustGraphApp {
             show_diag_raw: false,
             cargo_running: false,
             cargo_result: CargoRunResult::default(),
+            workspace_epoch: 0,
+            cargo_epoch: 0,
+            git_op_epoch: 0,
             parse_tx,
             parse_rx,
             cargo_tx,
@@ -381,7 +388,12 @@ impl RustGraphApp {
             return;
         }
         let switching_workspace = self.graph.as_ref().is_none_or(|g| g.root != root);
+        self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
+        let parse_epoch = self.workspace_epoch;
         if switching_workspace {
+            self.cargo_epoch = self.cargo_epoch.wrapping_add(1);
+            self.cargo_running = false;
+            self.git_op_epoch = self.git_op_epoch.wrapping_add(1);
             self.editor_tabs.clear();
             self.active_editor_idx = 0;
             self.sidebar_pinned_files.clear();
@@ -468,12 +480,15 @@ impl RustGraphApp {
                     }
                 })
                 .map_err(|e| format!("Failed to parse project: {e}"));
-                let _ = tx.send(res);
+                let _ = tx.send((parse_epoch, res));
             });
     }
 
     fn poll_background_workers(&mut self, ctx: &egui::Context) {
-        while let Ok(res) = self.parse_rx.try_recv() {
+        while let Ok((epoch, res)) = self.parse_rx.try_recv() {
+            if epoch != self.workspace_epoch {
+                continue;
+            }
             self.loading_project = false;
             self.parse_progress = None;
             match res {
@@ -550,7 +565,10 @@ impl RustGraphApp {
             }
         }
 
-        while let Ok(res) = self.cargo_rx.try_recv() {
+        while let Ok((epoch, res)) = self.cargo_rx.try_recv() {
+            if epoch != self.cargo_epoch {
+                continue;
+            }
             self.cargo_running = false;
             let errs = res
                 .diagnostics
@@ -572,6 +590,9 @@ impl RustGraphApp {
         }
 
         while let Ok(res) = self.git_op_rx.try_recv() {
+            if res.epoch != self.git_op_epoch {
+                continue;
+            }
             self.git_ops_modal.running = false;
             self.git_ops_modal.running_label.clear();
             self.git_branch = res.branch;
@@ -801,10 +822,12 @@ impl RustGraphApp {
         }
         self.cargo_running = true;
         self.show_diag_drawer = true;
+        self.cargo_epoch = self.cargo_epoch.wrapping_add(1);
+        let epoch = self.cargo_epoch;
         let tx = self.cargo_tx.clone();
         thread::spawn(move || {
             let res = run_cargo_diagnostics(&root, kind, package.as_deref());
-            let _ = tx.send(res);
+            let _ = tx.send((epoch, res));
         });
     }
 
@@ -838,6 +861,8 @@ impl RustGraphApp {
         };
         self.git_ops_modal.running = true;
         self.git_ops_modal.running_label = label;
+        self.git_op_epoch = self.git_op_epoch.wrapping_add(1);
+        let op_epoch = self.git_op_epoch;
 
         let tx = self.git_op_tx.clone();
         thread::spawn(move || {
@@ -975,6 +1000,7 @@ impl RustGraphApp {
             };
 
             let res = GitOpJobResult {
+                epoch: op_epoch,
                 ok,
                 toast,
                 output,
