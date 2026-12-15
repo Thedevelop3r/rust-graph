@@ -713,6 +713,7 @@ impl RustGraphApp {
                         self.git_history.selected_idx = 0;
                         self.git_history.confirm_restore = false;
                         self.git_history.loaded_once = true;
+                        self.git_history.loading = false;
                         self.load_git_diff_for_selected();
                     }
                 }
@@ -737,6 +738,7 @@ impl RustGraphApp {
                         self.git_history.old_content = old_content;
                         self.git_history.new_content = new_content;
                         self.git_history.diff_rows = diff_rows;
+                        self.git_history.loading = false;
                     }
                 }
                 GitViewJobResult::Heatmap { epoch, heatmap } => {
@@ -839,6 +841,7 @@ impl RustGraphApp {
         };
         self.git_history.scope = GitHistoryScope::RepoLog;
         self.git_history.loaded_once = true;
+        self.git_history.loading = true;
         let tx = self.git_view_tx.clone();
         let epoch = self.workspace_epoch;
         thread::spawn(move || {
@@ -865,6 +868,7 @@ impl RustGraphApp {
         self.git_history.scope = GitHistoryScope::SingleFile;
         self.git_history.file_rel = Some(rel_path.clone());
         self.git_history.loaded_once = true;
+        self.git_history.loading = true;
         self.active_tab = MainTab::GitHistory;
         let tx = self.git_view_tx.clone();
         let epoch = self.workspace_epoch;
@@ -904,6 +908,7 @@ impl RustGraphApp {
         let scope = self.git_history.scope;
         let preferred_commit_file = self.git_history.selected_commit_file.clone();
         let single_file_rel = self.git_history.file_rel.clone();
+        self.git_history.loading = true;
         let tx = self.git_view_tx.clone();
         let epoch = self.workspace_epoch;
 

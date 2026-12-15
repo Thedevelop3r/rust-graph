@@ -31,6 +31,7 @@ pub struct GitHistoryState {
     pub confirm_restore: bool,
     pub is_git_repo: bool,
     pub loaded_once: bool,
+    pub loading: bool,
 
     // Code viewer features (Find, Go-to-Line, Only Changes, Scroll jump)
     pub find_open: bool,
@@ -160,11 +161,20 @@ pub fn show_git_history_view(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{} commits loaded", state.commits.len()))
-                            .small()
-                            .color(palette.text_muted),
-                    );
+                    if state.loading {
+                        ui.label(
+                            RichText::new("Loading Git history...")
+                                .small()
+                                .color(palette.accent),
+                        );
+                        ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} commits loaded", state.commits.len()))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                    }
                 });
             });
         });
@@ -173,11 +183,23 @@ pub fn show_git_history_view(
 
     if state.commits.is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("No Git commits found for this selection yet.")
-                    .size(14.5)
-                    .color(palette.text_muted),
-            );
+            if state.loading {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Spinner::new().size(24.0).color(palette.accent));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Loading Git commits...")
+                            .size(14.0)
+                            .color(palette.text_secondary),
+                    );
+                });
+            } else {
+                ui.label(
+                    RichText::new("No Git commits found for this selection yet.")
+                        .size(14.5)
+                        .color(palette.text_muted),
+                );
+            }
         });
         return action;
     }
