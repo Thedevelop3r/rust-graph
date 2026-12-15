@@ -391,6 +391,7 @@ impl RustGraphApp {
             self.show_diag_drawer = false;
             self.git_ops_modal = GitOpsModalState::default();
             self.overlays.alt_views = crate::ui::graph_views::AltViewsState::default();
+            self.pending_pr_blast = None;
         }
         self.loading_project = true;
         self.loading_project_name = root
@@ -406,6 +407,7 @@ impl RustGraphApp {
         self.overlays.blast_radius_active = false;
         self.overlays.blast_radius = None;
         self.overlays.incremental.exit();
+        self.overlays.pr_blast = crate::ui::graph_canvas::PrBlastState::default();
 
         // Restart file watcher
         self._watcher = ProjectWatcher::start(
