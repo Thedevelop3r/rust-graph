@@ -226,6 +226,8 @@ pub fn show_theme_builder(
                                         color_row(ui, "Diff Added Bg", &mut p.diff_add_bg, ui_palette);
                                         color_row(ui, "Diff Deleted Bg", &mut p.diff_del_bg, ui_palette);
                                         color_row(ui, "Diff Modified Bg", &mut p.diff_mod_bg, ui_palette);
+                                        color_row(ui, "PR Changed (Orange)", &mut p.pr_changed, ui_palette);
+                                        color_row(ui, "Symlink Accent", &mut p.symlink_color, ui_palette);
                                     });
 
                                 egui::CollapsingHeader::new(RichText::new("Graph Nodes & Symbols").strong())
