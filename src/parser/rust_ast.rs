@@ -604,6 +604,22 @@ fn extract_rust_ffi_refs(source: &str) -> Vec<String> {
             }
         }
 
+        // Extract explicit `#[link_name = "sym"]` and `#[export_name = "sym"]` FFI symbols
+        for attr_kw in ["link_name", "export_name"] {
+            if let Some((_, after_kw)) = line.split_once(attr_kw)
+                && let Some((_, after_eq)) = after_kw.split_once('=')
+                && let Some((_, after_q)) = after_eq.split_once('"')
+                && let Some((sym, _)) = after_q.split_once('"')
+                && !sym.is_empty()
+                && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let key = format!("ffi:{sym}");
+                if !refs.contains(&key) {
+                    refs.push(key);
+                }
+            }
+        }
+
         if line.contains("extern \"C\"") {
             if line.contains("fn ") {
                 // Single-line C ABI export or function item: `pub extern "C" fn exported(...)`

@@ -16,6 +16,7 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
     let mut filename_to_nodes: HashMap<String, Vec<usize>> = HashMap::new();
     let mut dir_to_nodes: HashMap<String, Vec<usize>> = HashMap::new();
     let mut c_ffi_sym_map: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut rust_ffi_sym_map: HashMap<String, Vec<usize>> = HashMap::new();
     let mut trait_impls = Vec::new();
 
     for (idx, file) in workspace.files.iter().enumerate() {
@@ -49,6 +50,12 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
         if file.language.is_c_or_cpp() {
             for r in &file.ffi_refs {
                 c_ffi_sym_map.entry(r.clone()).or_default().push(idx);
+            }
+        } else if file.language == SourceLanguage::Rust {
+            for r in &file.ffi_refs {
+                if r.starts_with("ffi:") {
+                    rust_ffi_sym_map.entry(r.clone()).or_default().push(idx);
+                }
             }
         }
         if let Some(fname) = file.rel_path.rsplit('/').next() {
@@ -219,6 +226,30 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
                             kind: EdgeKind::Import,
                             label: None,
                         });
+                    }
+                }
+            }
+            // Reverse C/C++ -> Rust FFI bindings (e.g. C calling Rust #[export_name] / extern "C" fn)
+            if file.language.is_c_or_cpp() {
+                for ffi_ref in &file.ffi_refs {
+                    if ffi_ref.starts_with("ffi:")
+                        && let Some(rust_targets) = rust_ffi_sym_map.get(ffi_ref)
+                    {
+                        for &to_idx in rust_targets.iter().take(4) {
+                            if to_idx != from_idx
+                                && !seen_edges.contains(&(to_idx, from_idx, EdgeKind::FfiBinding))
+                                && seen_edges.insert((from_idx, to_idx, EdgeKind::FfiBinding))
+                            {
+                                edges.push(GraphEdge {
+                                    from: from_idx,
+                                    to: to_idx,
+                                    kind: EdgeKind::FfiBinding,
+                                    label: Some(
+                                        ffi_ref.trim_start_matches("ffi:").to_owned(),
+                                    ),
+                                });
+                            }
+                        }
                     }
                 }
             }
