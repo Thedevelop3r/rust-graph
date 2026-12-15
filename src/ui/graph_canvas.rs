@@ -6,7 +6,7 @@ use egui::{
     Vec2,
 };
 
-use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
+use crate::cargo_diag::CargoRunResult;
 use crate::config::{AppSettings, CanvasGridStyle, EdgeStyle};
 use crate::git::{FileDiffStats, GitFileStatus, PrDiffSummary};
 use crate::graph::{BlastRadius, EdgeKind, GraphAudit, NodeKind, ProjectGraph};
@@ -549,7 +549,7 @@ pub fn show_graph_canvas(
     overlays: &mut GraphOverlayState,
     audit: &GraphAudit,
     git_heatmap: &HashMap<String, FileDiffStats>,
-    diagnostics: &[CargoDiagnostic],
+    cargo_result: &CargoRunResult,
     settings: &AppSettings,
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {
@@ -628,19 +628,6 @@ pub fn show_graph_canvas(
             draw_zoom_controls(ui, rect, camera, graph, None, settings, palette);
         }
         return alt_action.or(action);
-    }
-
-    // Precompute diagnostic counts per rel_path
-    let mut diag_counts: HashMap<&str, (usize, usize)> = HashMap::new();
-    for d in diagnostics {
-        if let Some(rel) = d.file_rel.as_deref() {
-            let entry = diag_counts.entry(rel).or_insert((0, 0));
-            match d.level {
-                DiagLevel::Error => entry.0 += 1,
-                DiagLevel::Warning => entry.1 += 1,
-                DiagLevel::Note => {}
-            }
-        }
     }
 
     let card_w = settings.node_density.card_width();
@@ -1267,7 +1254,7 @@ pub fn show_graph_canvas(
         let mut pill_x = nrect.max.x - 6.0 * camera.zoom;
         let pill_y = nrect.min.y - 8.0 * camera.zoom;
 
-        if let Some(&(errs, warns)) = diag_counts.get(node.rel_path.as_str()) {
+        if let Some((errs, warns)) = cargo_result.counts_for(&node.rel_path) {
             if errs > 0 {
                 pill_x = draw_pill(&painter, pill_x, pill_y, &format!("{errs} err"), palette.error, camera.zoom);
             }

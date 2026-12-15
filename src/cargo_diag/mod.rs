@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -47,9 +48,33 @@ pub struct CargoDiagnostic {
 #[allow(dead_code)]
 pub struct CargoRunResult {
     pub diagnostics: Vec<CargoDiagnostic>,
+    pub diag_counts_by_rel: HashMap<String, (usize, usize)>,
     pub raw_output: String,
     pub success: bool,
     pub command_label: String,
+}
+
+impl CargoRunResult {
+    pub fn rebuild_index(&mut self) {
+        self.diag_counts_by_rel.clear();
+        for d in &self.diagnostics {
+            if let Some(rel) = d.file_rel.as_deref() {
+                let entry = self
+                    .diag_counts_by_rel
+                    .entry(rel.to_owned())
+                    .or_insert((0, 0));
+                match d.level {
+                    DiagLevel::Error => entry.0 += 1,
+                    DiagLevel::Warning => entry.1 += 1,
+                    DiagLevel::Note => {}
+                }
+            }
+        }
+    }
+
+    pub fn counts_for(&self, rel: &str) -> Option<(usize, usize)> {
+        self.diag_counts_by_rel.get(rel).copied()
+    }
 }
 
 pub fn run_cargo_diagnostics(
@@ -84,6 +109,7 @@ pub fn run_cargo_diagnostics(
     let Ok(output) = cmd.output() else {
         return CargoRunResult {
             diagnostics: Vec::new(),
+            diag_counts_by_rel: HashMap::new(),
             raw_output: format!("Failed to spawn `{cmd_label}`"),
             success: false,
             command_label: cmd_label,
@@ -171,10 +197,13 @@ pub fn run_cargo_diagnostics(
         raw_lines.push(stderr.into_owned());
     }
 
-    CargoRunResult {
+    let mut res = CargoRunResult {
         diagnostics,
+        diag_counts_by_rel: HashMap::new(),
         raw_output: raw_lines.join("\n"),
         success: output.status.success(),
         command_label: cmd_label,
-    }
+    };
+    res.rebuild_index();
+    res
 }

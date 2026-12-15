@@ -3445,7 +3445,7 @@ impl eframe::App for RustGraphApp {
                                 &mut self.overlays,
                                 &self.audit,
                                 &self.git_heatmap,
-                                &self.cargo_result.diagnostics,
+                                &self.cargo_result,
                                 &self.settings,
                                 &self.palette,
                             );
