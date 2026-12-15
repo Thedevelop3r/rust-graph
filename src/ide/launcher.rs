@@ -6,12 +6,22 @@ use anyhow::{Context, Result};
 use crate::config::ExternalIdeEntry;
 
 pub fn build_ide_args(ide: &ExternalIdeEntry, file: &Path, line: usize) -> Vec<String> {
+    build_ide_args_with_col(ide, file, line, 1)
+}
+
+pub fn build_ide_args_with_col(
+    ide: &ExternalIdeEntry,
+    file: &Path,
+    line: usize,
+    col: usize,
+) -> Vec<String> {
     let file_str = file.to_string_lossy();
     let dir_str = file
         .parent()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let line_str = line.max(1).to_string();
+    let col_str = col.max(1).to_string();
 
     if ide.args_template.is_empty() {
         return vec![file_str.into_owned()];
@@ -22,6 +32,7 @@ pub fn build_ide_args(ide: &ExternalIdeEntry, file: &Path, line: usize) -> Vec<S
         .map(|arg| {
             arg.replace("{file}", &file_str)
                 .replace("{line}", &line_str)
+                .replace("{col}", &col_str)
                 .replace("{dir}", &dir_str)
         })
         .collect()
@@ -65,8 +76,9 @@ pub fn open_in_ide(ide: &ExternalIdeEntry, file: &Path, line: usize) -> Result<(
 pub fn reveal_in_explorer(path: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
+        let win_path = path.to_string_lossy().replace('/', "\\");
         Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.to_string_lossy()))
+            .arg(format!("/select,{win_path}"))
             .spawn()
             .context("Failed to open File Explorer")?;
     }
