@@ -1350,7 +1350,11 @@ impl RustGraphApp {
                             .enumerate()
                             {
                                 let active = self.active_tab == tab;
-                                let label = if tab == MainTab::Crates && !g.has_rust_cargo {
+                                let has_rust_cargo = self
+                                    .graph
+                                    .as_ref()
+                                    .is_some_and(|gr| gr.has_rust_cargo);
+                                let label = if tab == MainTab::Crates && !has_rust_cargo {
                                     "Packages"
                                 } else {
                                     tab.label()

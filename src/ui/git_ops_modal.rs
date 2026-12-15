@@ -1,5 +1,5 @@
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Layout, RichText, Stroke,
+    Align, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Layout, RichText, Stroke,
     Window,
 };
 

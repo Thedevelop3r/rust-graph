@@ -1723,16 +1723,16 @@ fn draw_canvas_legend(
                                 if *dashed {
                                     p.line_segment(
                                         [Pos2::new(swatch_rect.min.x, y), Pos2::new(swatch_rect.min.x + 6.0, y)],
-                                        Stroke::new(2.0, *col),
+                                        Stroke::new(2.0_f32, *col),
                                     );
                                     p.line_segment(
                                         [Pos2::new(swatch_rect.min.x + 10.0, y), Pos2::new(swatch_rect.max.x, y)],
-                                        Stroke::new(2.0, *col),
+                                        Stroke::new(2.0_f32, *col),
                                     );
                                 } else {
                                     p.line_segment(
                                         [Pos2::new(swatch_rect.min.x, y), Pos2::new(swatch_rect.max.x, y)],
-                                        Stroke::new(2.2, *col),
+                                        Stroke::new(2.2_f32, *col),
                                     );
                                 }
                                 ui.label(
