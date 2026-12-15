@@ -10,10 +10,10 @@ Open any single-language or hybrid repository to generate interactive architectu
 
 | | |
 | :---: | :---: |
-| ![Screenshot 1](./screenshots/Screenshot%202026-12-13%20215128.png) | ![Screenshot 2](./screenshots/Screenshot%202026-12-14%20212415.png) |
-| ![Screenshot 3](./screenshots/Screenshot%202026-12-14%20212451.png) | ![Screenshot 4](./screenshots/Screenshot%202026-12-14%20212526.png) |
-| ![Screenshot 5](./screenshots/Screenshot%202026-12-14%20212555.png) | ![Screenshot 6](./screenshots/Screenshot%202026-12-14%20212643.png) |
-| ![Screenshot 7](./screenshots/Screenshot%202026-12-14%20212702.png) | |
+| ![Screenshot 1](./screenshots/s2.png) | ![Screenshot 2](./screenshots/s1.png) |
+| ![Screenshot 3](./screenshots/s3.png) | ![Screenshot 4](./screenshots/s6.png) |
+| ![Screenshot 5](./screenshots/s4.png) | ![Screenshot 6](./screenshots/s7.png) |
+| ![Screenshot 7](./screenshots/s5.png) | ![Screenshot 6](./screenshots/s8.png) | 
 
 ---
 
