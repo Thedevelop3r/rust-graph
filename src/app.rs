@@ -629,17 +629,21 @@ impl RustGraphApp {
         }
 
         while let Ok(changed_paths) = self.watcher_rx.try_recv() {
-            // Notify open editor tabs of external changes
+            // Notify open editor tabs of external changes (normalize CRLF/LF before comparing)
             for tab in &mut self.editor_tabs {
                 if changed_paths.iter().any(|p| p == &tab.path)
-                    && let Ok(disk) = fs::read_to_string(&tab.path)
-                    && disk != tab.content
+                    && let Ok(disk_raw) = fs::read_to_string(&tab.path)
                 {
-                    if tab.is_dirty() {
-                        tab.external_change_detected = true;
-                    } else {
-                        tab.content = disk.clone();
-                        tab.saved_content = disk;
+                    let (disk, uses_crlf) =
+                        crate::ui::code_editor::normalize_line_endings(&disk_raw);
+                    if disk != tab.content {
+                        if tab.is_dirty() {
+                            tab.external_change_detected = true;
+                        } else {
+                            tab.uses_crlf = uses_crlf;
+                            tab.content = disk.clone();
+                            tab.saved_content = disk;
+                        }
                     }
                 }
             }
@@ -666,10 +670,12 @@ impl RustGraphApp {
             self.active_tab = MainTab::Code;
             return;
         }
-        let Ok(content) = fs::read_to_string(path) else {
+        let Ok(raw_content) = fs::read_to_string(path) else {
             self.show_toast(format!("Could not read {}", path.display()));
             return;
         };
+        let (content, uses_crlf) =
+            crate::ui::code_editor::normalize_line_endings(&raw_content);
         let rel_path = self
             .graph
             .as_ref()
@@ -688,6 +694,7 @@ impl RustGraphApp {
             rel_path,
             content: content.clone(),
             saved_content: content,
+            uses_crlf,
             cursor_line: line.max(1),
             external_change_detected: false,
             blame,

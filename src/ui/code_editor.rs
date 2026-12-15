@@ -14,12 +14,22 @@ use crate::theme::ThemePalette;
 use crate::ui::components::{code_zoom_controls, empty_state};
 use crate::ui::syntax::highlight_rust_code_with_highlight;
 
+pub fn normalize_line_endings(raw: &str) -> (String, bool) {
+    let uses_crlf = raw.contains("\r\n");
+    if uses_crlf {
+        (raw.replace("\r\n", "\n"), true)
+    } else {
+        (raw.to_owned(), false)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EditorTab {
     pub path: PathBuf,
     pub rel_path: String,
     pub content: String,
     pub saved_content: String,
+    pub uses_crlf: bool,
     pub cursor_line: usize,
     pub external_change_detected: bool,
     pub blame: HashMap<usize, BlameLine>,
@@ -51,7 +61,12 @@ impl EditorTab {
             .to_os_string();
         tmp_name.push(".rgtmp");
         let tmp = self.path.with_file_name(tmp_name);
-        fs::write(&tmp, &self.content)?;
+        let to_write = if self.uses_crlf {
+            self.content.replace('\n', "\r\n")
+        } else {
+            self.content.clone()
+        };
+        fs::write(&tmp, &to_write)?;
         if let Err(err) = fs::rename(&tmp, &self.path) {
             let _ = fs::remove_file(&tmp);
             return Err(err);
@@ -62,7 +77,9 @@ impl EditorTab {
     }
 
     pub fn reload_from_disk(&mut self) -> std::io::Result<()> {
-        let text = fs::read_to_string(&self.path)?;
+        let raw = fs::read_to_string(&self.path)?;
+        let (text, uses_crlf) = normalize_line_endings(&raw);
+        self.uses_crlf = uses_crlf;
         self.content = text.clone();
         self.saved_content = text;
         self.external_change_detected = false;
