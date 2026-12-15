@@ -16,7 +16,9 @@ fn git_cmd(root: &Path, args: &[&str]) -> Option<String> {
 
 pub fn git_cmd_result(root: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(root).args(args);
+    cmd.current_dir(root)
+        .args(["-c", "core.quotepath=false"])
+        .args(args);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -139,7 +141,8 @@ pub fn load_git_heatmap_against(root: &Path, base_ref: Option<&str>) -> HashMap<
                 if parts.len() >= 3 {
                     let added = parts[0].parse::<usize>().unwrap_or(0);
                     let deleted = parts[1].parse::<usize>().unwrap_or(0);
-                    let path = parts[2].trim().replace('\\', "/");
+                    let raw_path = parts[2].trim().replace('\\', "/");
+                    let path = normalize_numstat_rename_path(&raw_path);
                     let status = if deleted == 0 && added > 0 {
                         GitFileStatus::Added
                     } else if added == 0 && deleted > 0 {
