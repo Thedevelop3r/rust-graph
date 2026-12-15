@@ -81,6 +81,7 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
             unsafe_count: file.unsafe_count,
             symbols: file.symbols.clone(),
             parse_error: file.parse_error.clone(),
+            symlink_target: file.symlink_target.clone(),
             pos: Pos2::ZERO,
             pinned: false,
         });
@@ -90,6 +91,21 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
     let mut seen_edges: HashSet<(usize, usize, EdgeKind)> = HashSet::new();
 
     for (from_idx, file) in workspace.files.iter().enumerate() {
+        // 0. Explicit filesystem symlink edge (visible instead of silently followed)
+        if let Some(ref target_rel) = file.symlink_target
+            && let Some(to_idx) =
+                resolve_path_reference(&file.rel_path, target_rel, &rel_to_node, &filename_to_nodes)
+            && to_idx != from_idx
+            && seen_edges.insert((from_idx, to_idx, EdgeKind::Symlink))
+        {
+            edges.push(GraphEdge {
+                from: from_idx,
+                to: to_idx,
+                kind: EdgeKind::Symlink,
+                label: Some(format!("symlink → {target_rel}")),
+            });
+        }
+
         // 1. Resolve `mod foo;` declarations
         for mod_name in &file.mod_decls {
             let candidate_mod = if file.module_path == "crate" {
@@ -443,5 +459,37 @@ mod tests {
         assert!(g.edges.iter().any(|e| e.kind == EdgeKind::FfiBinding));
         assert!(g.edges.iter().any(|e| e.kind == EdgeKind::Import));
         assert_eq!(g.language_summary().len(), 2);
+    }
+
+    #[test]
+    fn emits_explicit_symlink_edges() {
+        let target = parse_rust_source_with_mode(
+            &PathBuf::from("src/core.rs"),
+            "src/core.rs".into(),
+            "demo".into(),
+            "crate::core".into(),
+            false,
+            "pub fn run() {}\n",
+            false,
+        );
+        let mut link = parse_rust_source_with_mode(
+            &PathBuf::from("src/core_link.rs"),
+            "src/core_link.rs".into(),
+            "demo".into(),
+            "crate::core_link".into(),
+            false,
+            "pub fn run() {}\n",
+            false,
+        );
+        link.symlink_target = Some("src/core.rs".into());
+        let ws = ParsedWorkspace {
+            root: PathBuf::from("."),
+            name: "demo".into(),
+            has_rust_cargo: true,
+            crates: Vec::new(),
+            files: vec![target, link],
+        };
+        let g = build_project_graph(ws, LayoutAlgorithm::Hierarchical);
+        assert!(g.edges.iter().any(|e| e.kind == EdgeKind::Symlink));
     }
 }

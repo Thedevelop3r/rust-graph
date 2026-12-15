@@ -716,13 +716,160 @@ pub fn git_stage_all_and_commit(root: &Path, message: &str) -> Result<String, St
     git_cmd_result(root, &["commit", "-m", msg])
 }
 
-/// Fetches and checks out an internal PR, fork PR, GitLab MR, or direct fork branch.
+#[derive(Debug, Clone, Default)]
+pub struct PrDiffSummary {
+    pub pr_label: String,
+    pub base_ref: String,
+    pub head_branch: String,
+    pub merge_base: String,
+    pub is_fork: bool,
+    pub changed_files: HashMap<String, FileDiffStats>,
+}
+
+fn git_ref_exists(root: &Path, git_ref: &str) -> bool {
+    git_cmd(root, &["rev-parse", "--verify", "--quiet", git_ref]).is_some()
+}
+
+/// Detects the most appropriate base branch/ref to compare a PR or fork branch against.
+pub fn detect_base_ref(root: &Path, preferred_base: Option<&str>, head_branch: &str) -> String {
+    if let Some(pref) = preferred_base.map(str::trim).filter(|s| !s.is_empty())
+        && pref != head_branch
+        && git_ref_exists(root, pref)
+    {
+        return pref.to_owned();
+    }
+    if let Some(sym) = git_cmd(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        let s = sym.trim();
+        if !s.is_empty() && s != head_branch && git_ref_exists(root, s) {
+            return s.to_owned();
+        }
+    }
+    for cand in [
+        "main",
+        "master",
+        "origin/main",
+        "origin/master",
+        "develop",
+        "origin/develop",
+    ] {
+        if cand != head_branch && git_ref_exists(root, cand) {
+            return cand.to_owned();
+        }
+    }
+    if git_ref_exists(root, "HEAD~1") {
+        "HEAD~1".to_owned()
+    } else {
+        "HEAD".to_owned()
+    }
+}
+
+/// Computes the exact set of PR-changed / PR-added files between `base_ref` and `head_ref`
+/// using `git merge-base` so unrelated commits on the base branch are excluded.
+pub fn compute_pr_diff_against_base(
+    root: &Path,
+    base_ref: &str,
+    head_ref: &str,
+    pr_label: String,
+    is_fork: bool,
+) -> PrDiffSummary {
+    let merge_base_full = git_cmd(root, &["merge-base", base_ref, head_ref])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| base_ref.to_owned());
+    let merge_base_short = merge_base_full.chars().take(8).collect::<String>();
+
+    let mut changed_files: HashMap<String, FileDiffStats> = HashMap::new();
+
+    if let Some(status_out) =
+        git_cmd(root, &["diff", "--name-status", &merge_base_full, head_ref])
+    {
+        for line in status_out.lines() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            let code = cols[0].trim();
+            // For renames (R100\told\tnew) or copies (C100\told\tnew), track the destination path
+            let rel = if (code.starts_with('R') || code.starts_with('C')) && cols.len() >= 3 {
+                cols[2].trim().replace('\\', "/")
+            } else {
+                cols[1].trim().replace('\\', "/")
+            };
+            let status = if code.starts_with('A') {
+                GitFileStatus::Added
+            } else if code.starts_with('D') {
+                GitFileStatus::Removed
+            } else {
+                GitFileStatus::Modified
+            };
+            changed_files.insert(
+                rel,
+                FileDiffStats {
+                    status,
+                    added: 0,
+                    deleted: 0,
+                },
+            );
+        }
+    }
+
+    if let Some(numstat) = git_cmd(root, &["diff", "--numstat", &merge_base_full, head_ref]) {
+        for line in numstat.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let added = parts[0].parse::<usize>().unwrap_or(0);
+            let deleted = parts[1].parse::<usize>().unwrap_or(0);
+            let raw_path = parts[2].trim().replace('\\', "/");
+            let rel = normalize_numstat_rename_path(&raw_path);
+            let entry = changed_files.entry(rel).or_insert(FileDiffStats {
+                status: GitFileStatus::Modified,
+                added: 0,
+                deleted: 0,
+            });
+            entry.added = added;
+            entry.deleted = deleted;
+        }
+    }
+
+    PrDiffSummary {
+        pr_label,
+        base_ref: base_ref.to_owned(),
+        head_branch: head_ref.to_owned(),
+        merge_base: merge_base_short,
+        is_fork,
+        changed_files,
+    }
+}
+
+fn normalize_numstat_rename_path(raw: &str) -> String {
+    // Handle `dir/{old.rs => new.rs}` or `old.rs => new.rs`
+    if let (Some(lbrace), Some(rbrace)) = (raw.find('{'), raw.find('}'))
+        && lbrace < rbrace
+    {
+        let inside = &raw[lbrace + 1..rbrace];
+        if let Some((_, new_part)) = inside.split_once(" => ") {
+            let prefix = &raw[..lbrace];
+            let suffix = &raw[rbrace + 1..];
+            return format!("{prefix}{new_part}{suffix}").replace("//", "/");
+        }
+    }
+    if let Some((_, new_part)) = raw.split_once(" => ") {
+        return new_part.trim().to_owned();
+    }
+    raw.to_owned()
+}
+
+/// Fetches and checks out an internal PR, fork PR, GitLab MR, or direct fork branch,
+/// returning `(local_branch, git_output, PrDiffSummary)`.
 pub fn fetch_and_checkout_pr(
     root: &Path,
     input: &str,
     default_remote: &str,
     custom_local_branch: Option<&str>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, PrDiffSummary), String> {
+    let prev_branch = current_branch(root);
     let target = parse_pr_input(input)?;
     let remote_fallback = if default_remote.trim().is_empty() {
         "origin"
@@ -730,17 +877,30 @@ pub fn fetch_and_checkout_pr(
         default_remote.trim()
     };
 
-    let (source, remote_ref, default_branch_name) = match target {
+    let (source, remote_ref, default_branch_name, pr_label, is_fork) = match target {
         PrTarget::PullRequest {
             remote_or_url,
             number,
             is_gitlab_mr,
         } => {
+            let is_external_url = remote_or_url.is_some();
             let src = remote_or_url.unwrap_or_else(|| remote_fallback.to_owned());
             if is_gitlab_mr {
-                (src, format!("refs/merge-requests/{number}/head"), format!("mr-{number}"))
+                (
+                    src,
+                    format!("refs/merge-requests/{number}/head"),
+                    format!("mr-{number}"),
+                    format!("MR #{number}"),
+                    is_external_url,
+                )
             } else {
-                (src, format!("pull/{number}/head"), format!("pr-{number}"))
+                (
+                    src,
+                    format!("pull/{number}/head"),
+                    format!("pr-{number}"),
+                    format!("PR #{number}"),
+                    is_external_url,
+                )
             }
         }
         PrTarget::ForkBranch {
@@ -749,10 +909,13 @@ pub fn fetch_and_checkout_pr(
             branch,
         } => {
             let safe_branch = branch.replace('/', "-");
+            let label = format!("Fork {owner}/{branch}");
             (
                 repo_url,
                 format!("refs/heads/{branch}"),
                 format!("fork/{owner}-{safe_branch}"),
+                label,
+                true,
             )
         }
     };
@@ -766,9 +929,15 @@ pub fn fetch_and_checkout_pr(
     let refspec = format!("+{remote_ref}:refs/heads/{local_branch}");
     let fetch_out = git_cmd_result(root, &["fetch", &source, &refspec])?;
     let co_out = git_cmd_result(root, &["checkout", &local_branch])?;
+    let base_ref = detect_base_ref(root, prev_branch.as_deref(), &local_branch);
+    let mut pr_diff =
+        compute_pr_diff_against_base(root, &base_ref, &local_branch, pr_label, is_fork);
+    pr_diff.head_branch = local_branch.clone();
+
     Ok((
         local_branch,
         format!("{}\n{}", fetch_out.trim(), co_out.trim()).trim().to_owned(),
+        pr_diff,
     ))
 }
 
@@ -831,6 +1000,14 @@ mod tests {
         assert_eq!(
             parse_porcelain_path("src/old.rs -> src/new.rs"),
             "src/new.rs"
+        );
+        assert_eq!(
+            normalize_numstat_rename_path("src/{old.rs => new.rs}"),
+            "src/new.rs"
+        );
+        assert_eq!(
+            normalize_numstat_rename_path("a/old.rs => b/new.rs"),
+            "b/new.rs"
         );
     }
 }

@@ -33,6 +33,8 @@ pub enum EdgeKind {
     Call,
     TraitImpl,
     FfiBinding,
+    Symlink,
+    PrDiff,
 }
 
 impl EdgeKind {
@@ -43,6 +45,8 @@ impl EdgeKind {
             Self::Call => "call",
             Self::TraitImpl => "impl",
             Self::FfiBinding => "ffi",
+            Self::Symlink => "symlink",
+            Self::PrDiff => "pr-diff",
         }
     }
 }
@@ -64,6 +68,7 @@ pub struct GraphNode {
     pub unsafe_count: usize,
     pub symbols: Vec<ParsedSymbol>,
     pub parse_error: Option<String>,
+    pub symlink_target: Option<String>,
     pub pos: Pos2,
     pub pinned: bool,
 }

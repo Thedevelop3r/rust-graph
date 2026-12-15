@@ -430,6 +430,7 @@ pub fn parse_rust_source_with_mode(
                 symbols,
                 trait_impls,
                 parse_error: None,
+                symlink_target: None,
             }
         }
         Err(err) => fallback_scan(
@@ -549,6 +550,7 @@ fn fallback_scan(
         symbols,
         trait_impls: Vec::new(),
         parse_error,
+        symlink_target: None,
     }
 }
 

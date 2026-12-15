@@ -142,6 +142,8 @@ pub struct ParsedFile {
     pub symbols: Vec<ParsedSymbol>,
     pub trait_impls: Vec<TraitImplInfo>,
     pub parse_error: Option<String>,
+    /// If this file is a filesystem symlink, stores its normalized target path.
+    pub symlink_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -33,6 +33,7 @@ pub struct GitOpsModalState {
     pub pr_input: String,
     pub selected_remote: String,
     pub custom_pr_branch: String,
+    pub compare_base_ref: String,
 
     // Working Tree tab
     pub changes: Vec<(String, String)>,
@@ -55,6 +56,9 @@ pub enum GitOpsAction {
         input: String,
         remote: String,
         custom_local_branch: Option<String>,
+    },
+    InspectBranchDiffOnCanvas {
+        base_ref: String,
     },
 }
 
@@ -462,9 +466,12 @@ pub fn show_git_ops_modal(
                                     |ui| {
                                         if primary_button(
                                             ui,
-                                            "Fetch & Checkout PR / Fork",
+                                            "Fetch PR & Open Blast-Radius Graph",
                                             palette,
-                                            Some(egui::vec2(210.0, 30.0)),
+                                            Some(egui::vec2(245.0, 30.0)),
+                                        )
+                                        .on_hover_text(
+                                            "Fetches the PR or Fork branch, resets the canvas, highlights PR changes in orange, and maps affected base-branch files",
                                         )
                                         .clicked()
                                         {
@@ -481,6 +488,49 @@ pub fn show_git_ops_modal(
                                         }
                                     },
                                 );
+                            });
+
+                        ui.add_space(10.0);
+                        Frame::new()
+                            .fill(palette.elevated_bg)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.set_width(card_inner_w);
+                                section_kicker(
+                                    ui,
+                                    "INSPECT CURRENT BRANCH / PR ON CLEAN CANVAS",
+                                    palette,
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Base ref:")
+                                            .small()
+                                            .color(palette.text_secondary),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut state.compare_base_ref)
+                                            .hint_text("auto (main / master / origin/HEAD)")
+                                            .desired_width(210.0),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            enabled,
+                                            egui::Button::new("Open PR Blast-Radius Graph →"),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(
+                                            "Reset canvas and show only files changed on this branch (orange) + affected base-branch files",
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(GitOpsAction::InspectBranchDiffOnCanvas {
+                                            base_ref: state.compare_base_ref.trim().to_owned(),
+                                        });
+                                    }
+                                });
                             });
 
                         ui.add_space(10.0);

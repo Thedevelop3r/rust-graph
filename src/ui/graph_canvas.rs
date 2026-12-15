@@ -8,10 +8,13 @@ use egui::{
 
 use crate::cargo_diag::{CargoDiagnostic, DiagLevel};
 use crate::config::{AppSettings, CanvasGridStyle, EdgeStyle};
-use crate::git::{FileDiffStats, GitFileStatus};
+use crate::git::{FileDiffStats, GitFileStatus, PrDiffSummary};
 use crate::graph::{BlastRadius, EdgeKind, GraphAudit, NodeKind, ProjectGraph};
 use crate::theme::ThemePalette;
 use crate::ui::graph_views::{AltViewsState, GraphViewMode, show_alt_graph_view};
+
+const PR_ORANGE: Color32 = Color32::from_rgb(249, 115, 22);
+const SYMLINK_CYAN: Color32 = Color32::from_rgb(6, 182, 212);
 
 #[derive(Debug, Clone, Default)]
 pub struct IncrementalExplorerState {
@@ -213,10 +216,177 @@ impl IncrementalExplorerState {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PrBlastState {
+    pub active: bool,
+    pub summary: PrDiffSummary,
+    pub pr_changed_nodes: HashSet<usize>,
+    pub pr_added_nodes: HashSet<usize>,
+    pub direct_base_nodes: HashSet<usize>,
+    pub downstream_base_nodes: HashSet<usize>,
+    pub visible_nodes: HashSet<usize>,
+    pub saved_positions: HashMap<usize, Pos2>,
+    pub symlink_edge_count: usize,
+    pub direct_diff_edge_count: usize,
+    pub dependency_edge_count: usize,
+}
+
+impl PrBlastState {
+    /// Activates PR / Fork-PR Blast-Radius mode: clears unrelated files from view,
+    /// isolates PR-changed/added nodes (highlighted in orange) alongside impacted
+    /// base-branch files and symlink targets, and lays them out in 3 structural columns.
+    pub fn activate(
+        &mut self,
+        graph: &mut ProjectGraph,
+        summary: PrDiffSummary,
+        card_w: f32,
+    ) {
+        if self.active {
+            self.exit(graph);
+        }
+
+        let mut pr_changed = HashSet::new();
+        let mut pr_added = HashSet::new();
+        for (rel, stats) in &summary.changed_files {
+            if let Some(&nid) = graph.rel_to_node.get(rel) {
+                pr_changed.insert(nid);
+                if stats.status == GitFileStatus::Added {
+                    pr_added.insert(nid);
+                }
+            }
+        }
+
+        // 1-hop base-branch files directly connected to PR-changed files (callers, callees, symlinks)
+        let mut direct_base = HashSet::new();
+        for &pid in &pr_changed {
+            for e in graph.incoming_edges(pid) {
+                if !pr_changed.contains(&e.from) {
+                    direct_base.insert(e.from);
+                }
+            }
+            for e in graph.outgoing_edges(pid) {
+                if !pr_changed.contains(&e.to) {
+                    direct_base.insert(e.to);
+                }
+            }
+        }
+
+        // 2-hop cascading downstream base-branch files (callers & symlinks of direct base nodes)
+        let mut downstream_base = HashSet::new();
+        for &bid in &direct_base {
+            for e in graph.incoming_edges(bid) {
+                if !pr_changed.contains(&e.from)
+                    && !direct_base.contains(&e.from)
+                    && downstream_base.len() < 32
+                {
+                    downstream_base.insert(e.from);
+                }
+            }
+            for e in graph.outgoing_edges(bid) {
+                if e.kind == EdgeKind::Symlink
+                    && !pr_changed.contains(&e.to)
+                    && !direct_base.contains(&e.to)
+                    && downstream_base.len() < 32
+                {
+                    downstream_base.insert(e.to);
+                }
+            }
+        }
+
+        let mut visible = HashSet::new();
+        visible.extend(&pr_changed);
+        visible.extend(&direct_base);
+        visible.extend(&downstream_base);
+
+        // Count edge categories within the visible blast-radius subgraph
+        let mut symlink_edges = 0usize;
+        let mut direct_diff_edges = 0usize;
+        let mut dep_edges = 0usize;
+        for e in &graph.edges {
+            if !visible.contains(&e.from) || !visible.contains(&e.to) {
+                continue;
+            }
+            if e.kind == EdgeKind::Symlink {
+                symlink_edges += 1;
+            } else if e.kind == EdgeKind::PrDiff
+                || (pr_changed.contains(&e.from) && !pr_changed.contains(&e.to))
+                || (!pr_changed.contains(&e.from) && pr_changed.contains(&e.to))
+            {
+                direct_diff_edges += 1;
+            } else {
+                dep_edges += 1;
+            }
+        }
+
+        // Structural 3-column layout:
+        // Left: PR-changed/added (orange) | Center: Direct base-branch impact | Right: Downstream cascade
+        let col_gap = card_w + 150.0;
+        let row_gap = 195.0;
+
+        let mut pr_list: Vec<usize> = pr_changed.iter().copied().collect();
+        pr_list.sort_by(|&a, &b| graph.nodes[a].rel_path.cmp(&graph.nodes[b].rel_path));
+        let mut direct_list: Vec<usize> = direct_base.iter().copied().collect();
+        direct_list.sort_by(|&a, &b| graph.nodes[a].rel_path.cmp(&graph.nodes[b].rel_path));
+        let mut down_list: Vec<usize> = downstream_base.iter().copied().collect();
+        down_list.sort_by(|&a, &b| graph.nodes[a].rel_path.cmp(&graph.nodes[b].rel_path));
+
+        let mut place_col = |ids: &[usize], x: f32| {
+            let start_y = -((ids.len().saturating_sub(1)) as f32 * row_gap) * 0.5;
+            for (i, &nid) in ids.iter().enumerate() {
+                if let Some(node) = graph.nodes.get_mut(nid) {
+                    self.saved_positions.entry(nid).or_insert(node.pos);
+                    node.pos = Pos2::new(x, start_y + i as f32 * row_gap);
+                }
+            }
+        };
+
+        if direct_list.is_empty() && down_list.is_empty() {
+            place_col(&pr_list, 0.0);
+        } else {
+            place_col(&pr_list, -col_gap);
+            place_col(&direct_list, 0.0);
+            place_col(&down_list, col_gap);
+        }
+
+        self.active = true;
+        self.summary = summary;
+        self.pr_changed_nodes = pr_changed;
+        self.pr_added_nodes = pr_added;
+        self.direct_base_nodes = direct_base;
+        self.downstream_base_nodes = downstream_base;
+        self.visible_nodes = visible;
+        self.symlink_edge_count = symlink_edges;
+        self.direct_diff_edge_count = direct_diff_edges;
+        self.dependency_edge_count = dep_edges;
+    }
+
+    pub fn exit(&mut self, graph: &mut ProjectGraph) {
+        for (nid, orig_pos) in self.saved_positions.drain() {
+            if let Some(node) = graph.nodes.get_mut(nid) {
+                node.pos = orig_pos;
+            }
+        }
+        self.active = false;
+        self.pr_changed_nodes.clear();
+        self.pr_added_nodes.clear();
+        self.direct_base_nodes.clear();
+        self.downstream_base_nodes.clear();
+        self.visible_nodes.clear();
+        self.symlink_edge_count = 0;
+        self.direct_diff_edge_count = 0;
+        self.dependency_edge_count = 0;
+    }
+
+    pub fn base_affected_count(&self) -> usize {
+        self.direct_base_nodes.len() + self.downstream_base_nodes.len()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct GraphOverlayState {
     pub view_mode: GraphViewMode,
     pub alt_views: AltViewsState,
     pub incremental: IncrementalExplorerState,
+    pub pr_blast: PrBlastState,
     pub blast_radius_active: bool,
     pub blast_radius: Option<BlastRadius>,
     pub git_heatmap_active: bool,
@@ -363,6 +533,7 @@ pub enum CanvasAction {
     IncrementalExploreCrate(String),
     IncrementalStepBack,
     IncrementalExit,
+    PrBlastExit,
     ViewGitHistory(String),
     CopyPath(String),
     RevealInExplorer(PathBuf),
@@ -484,8 +655,12 @@ pub fn show_graph_canvas(
     let mut node_rects: Vec<(usize, Rect)> = Vec::new();
     let mut rect_map: HashMap<usize, Rect> = HashMap::new();
     let inc_active = overlays.incremental.active;
+    let pr_active = overlays.pr_blast.active;
     for node in &graph.nodes {
-        if inc_active && !overlays.incremental.visible_nodes.contains(&node.id) {
+        if pr_active && !overlays.pr_blast.visible_nodes.contains(&node.id) {
+            continue;
+        }
+        if !pr_active && inc_active && !overlays.incremental.visible_nodes.contains(&node.id) {
             continue;
         }
         let is_focused = *selected_node == Some(node.id) || *dragging_node == Some(node.id);
@@ -621,13 +796,29 @@ pub fn show_graph_canvas(
         } else {
             0.70f32
         };
+        let is_pr_direct_edge = pr_active
+            && (edge.kind == EdgeKind::PrDiff
+                || (overlays.pr_blast.pr_changed_nodes.contains(&edge.from)
+                    && !overlays.pr_blast.pr_changed_nodes.contains(&edge.to))
+                || (!overlays.pr_blast.pr_changed_nodes.contains(&edge.from)
+                    && overlays.pr_blast.pr_changed_nodes.contains(&edge.to)));
+
         let mut color = match edge.kind {
             EdgeKind::ModuleDecl => palette.accent,
             EdgeKind::Import => palette.crate_color,
             EdgeKind::Call => palette.fn_color,
             EdgeKind::TraitImpl => palette.trait_color,
             EdgeKind::FfiBinding => palette.var_color,
+            EdgeKind::Symlink => SYMLINK_CYAN,
+            EdgeKind::PrDiff => PR_ORANGE,
         };
+        if is_pr_direct_edge && edge.kind != EdgeKind::Symlink {
+            color = PR_ORANGE;
+            alpha = 0.92;
+        }
+        if edge.kind == EdgeKind::Symlink {
+            alpha = 0.95;
+        }
 
         if let (true, Some(blast)) = (overlays.blast_radius_active, &overlays.blast_radius) {
             if edge.to == blast.center || blast.callers.contains(&edge.from) && blast.contains(edge.to) {
@@ -654,8 +845,17 @@ pub fn show_graph_canvas(
             color.b(),
             (alpha * 255.0) as u8,
         );
-        let thickness = (settings.edge_thickness * camera.zoom.clamp(0.5, 1.4)).max(1.0);
-        let dashed = is_cycle || matches!(edge.kind, EdgeKind::TraitImpl | EdgeKind::FfiBinding);
+        let base_thickness = (settings.edge_thickness * camera.zoom.clamp(0.5, 1.4)).max(1.0);
+        let thickness = if is_pr_direct_edge || edge.kind == EdgeKind::Symlink {
+            base_thickness * 1.35
+        } else {
+            base_thickness
+        };
+        let dashed = is_cycle
+            || matches!(
+                edge.kind,
+                EdgeKind::TraitImpl | EdgeKind::FfiBinding | EdgeKind::Symlink
+            );
         draw_edge(
             &painter,
             start,
@@ -664,6 +864,25 @@ pub fn show_graph_canvas(
             settings.edge_style,
             dashed,
         );
+        // Render explicit midpoint badge for Symlink edges so redirected targets are unmistakable
+        if edge.kind == EdgeKind::Symlink && camera.zoom >= 0.45 {
+            let mid = Pos2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
+            let pill = Rect::from_center_size(mid, Vec2::new(56.0 * camera.zoom, 15.0 * camera.zoom));
+            painter.rect_filled(pill, CornerRadius::same(4), palette.elevated_bg);
+            painter.rect_stroke(
+                pill,
+                CornerRadius::same(4),
+                Stroke::new(1.0_f32, SYMLINK_CYAN),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                mid,
+                Align2::CENTER_CENTER,
+                "SYMLINK",
+                FontId::new((8.5 * camera.zoom).clamp(6.0, 12.0), FontFamily::Monospace),
+                SYMLINK_CYAN,
+            );
+        }
     }
 
     // Draw nodes (with viewport frustum culling, soft shadows, header pills, ports & clipped text)
@@ -721,8 +940,18 @@ pub fn show_graph_canvas(
             dimmed = true;
         }
 
+        let is_pr_changed = pr_active && overlays.pr_blast.pr_changed_nodes.contains(nid);
+        let is_pr_added = pr_active && overlays.pr_blast.pr_added_nodes.contains(nid);
+        let is_symlink_node = node.symlink_target.is_some();
+
+        if is_pr_changed {
+            border_color = PR_ORANGE;
+        } else if is_symlink_node {
+            border_color = SYMLINK_CYAN;
+        }
+
         if is_selected || (is_hovered && !dimmed) {
-            border_color = palette.accent;
+            border_color = if is_pr_changed { PR_ORANGE } else { palette.accent };
         }
 
         let card_bg = if dimmed {
@@ -732,6 +961,12 @@ pub fn show_graph_canvas(
                 palette.card_bg.b(),
                 105,
             )
+        } else if is_pr_changed {
+            if palette.is_dark {
+                Color32::from_rgb(54, 30, 14)
+            } else {
+                Color32::from_rgb(255, 243, 232)
+            }
         } else {
             palette.card_bg
         };
@@ -749,8 +984,8 @@ pub fn show_graph_canvas(
             );
         }
 
-        // Subtle selection / hover / entry glow
-        if (is_selected || is_hovered || node.kind == NodeKind::Entry)
+        // Subtle selection / hover / entry / PR-changed glow
+        if (is_selected || is_hovered || is_pr_changed || node.kind == NodeKind::Entry)
             && settings.enable_glow
             && !dimmed
         {
@@ -758,12 +993,18 @@ pub fn show_graph_canvas(
                 border_color.r(),
                 border_color.g(),
                 border_color.b(),
-                if is_selected { 56 } else { 34 },
+                if is_pr_changed {
+                    76
+                } else if is_selected {
+                    56
+                } else {
+                    34
+                },
             );
             painter.rect_stroke(
                 nrect.expand(3.0),
                 corner,
-                Stroke::new(3.5_f32, glow),
+                Stroke::new(if is_pr_changed { 4.0_f32 } else { 3.5_f32 }, glow),
                 StrokeKind::Outside,
             );
         }
@@ -775,6 +1016,12 @@ pub fn show_graph_canvas(
         let header_rect = Rect::from_min_size(nrect.min, Vec2::new(nrect.width(), header_h));
         let header_bg = if dimmed {
             card_bg
+        } else if is_pr_changed {
+            if palette.is_dark {
+                Color32::from_rgb(104, 46, 12)
+            } else {
+                Color32::from_rgb(254, 215, 170)
+            }
         } else if node.kind == NodeKind::Entry {
             Color32::from_rgba_unmultiplied(
                 palette.entry_color.r(),
@@ -800,11 +1047,13 @@ pub fn show_graph_canvas(
                 Pos2::new(nrect.min.x, header_rect.max.y),
                 Pos2::new(nrect.max.x, header_rect.max.y),
             ],
-            Stroke::new(1.0_f32, palette.border),
+            Stroke::new(1.0_f32, if is_pr_changed { PR_ORANGE } else { palette.border }),
         );
 
         // Card border
-        let border_w = if is_selected {
+        let border_w = if is_pr_changed {
+            2.4_f32
+        } else if is_selected {
             2.2_f32
         } else if is_hovered {
             1.8_f32
@@ -819,14 +1068,20 @@ pub fn show_graph_canvas(
         );
 
         // Input / Output connection ports
-        let port_r = (4.0 * camera.zoom).clamp(2.0, 6.0);
+        let port_r = (if is_pr_changed { 5.0 } else { 4.0 } * camera.zoom).clamp(2.5, 7.0);
         if !dimmed {
             let in_port = Pos2::new(nrect.min.x, nrect.center().y);
             let out_port = Pos2::new(nrect.max.x, nrect.center().y);
-            painter.circle_filled(in_port, port_r, palette.panel_bg);
-            painter.circle_stroke(in_port, port_r, Stroke::new(1.4_f32, border_color));
-            painter.circle_filled(out_port, port_r, palette.panel_bg);
-            painter.circle_stroke(out_port, port_r, Stroke::new(1.4_f32, border_color));
+            let port_fill = if is_pr_changed { PR_ORANGE } else { palette.panel_bg };
+            let port_stroke = if is_pr_changed {
+                Stroke::new(1.6_f32, palette.text_primary)
+            } else {
+                Stroke::new(1.4_f32, border_color)
+            };
+            painter.circle_filled(in_port, port_r, port_fill);
+            painter.circle_stroke(in_port, port_r, port_stroke);
+            painter.circle_filled(out_port, port_r, port_fill);
+            painter.circle_stroke(out_port, port_r, port_stroke);
         }
 
         let text_alpha = if dimmed { 110 } else { 255 };
@@ -859,7 +1114,17 @@ pub fn show_graph_canvas(
         // Colored badge pill + filename (hide pill at very low zoom so text stays crisp and never collides)
         let pad_x = 10.0 * camera.zoom;
         if camera.zoom >= 0.42 {
-            let badge_text = if node.kind == NodeKind::Entry {
+            let badge_text = if is_pr_added {
+                "PR NEW"
+            } else if is_pr_changed {
+                "PR DIFF"
+            } else if is_symlink_node {
+                "SYMLINK"
+            } else if pr_active && overlays.pr_blast.downstream_base_nodes.contains(nid) {
+                "IMPACT"
+            } else if pr_active && overlays.pr_blast.direct_base_nodes.contains(nid) {
+                "BASE"
+            } else if node.kind == NodeKind::Entry {
                 "ENTRY"
             } else if node.language != crate::parser::SourceLanguage::Rust {
                 node.language.badge()
@@ -872,16 +1137,24 @@ pub fn show_graph_canvas(
                 Pos2::new(nrect.min.x + pad_x, header_rect.center().y - badge_h * 0.5),
                 Vec2::new(badge_w, badge_h),
             );
-            let badge_bg = match node.kind {
-                NodeKind::Entry => palette.entry_color,
-                NodeKind::Crate => palette.crate_color,
-                NodeKind::Module => palette.module_color,
-                NodeKind::File if node.language != crate::parser::SourceLanguage::Rust => {
-                    palette.trait_color
+            let badge_bg = if is_pr_changed {
+                PR_ORANGE
+            } else if is_symlink_node {
+                SYMLINK_CYAN
+            } else {
+                match node.kind {
+                    NodeKind::Entry => palette.entry_color,
+                    NodeKind::Crate => palette.crate_color,
+                    NodeKind::Module => palette.module_color,
+                    NodeKind::File if node.language != crate::parser::SourceLanguage::Rust => {
+                        palette.trait_color
+                    }
+                    NodeKind::File => palette.elevated_bg,
                 }
-                NodeKind::File => palette.elevated_bg,
             };
-            let badge_fg = if node.kind == NodeKind::File
+            let badge_fg = if !is_pr_changed
+                && !is_symlink_node
+                && node.kind == NodeKind::File
                 && node.language == crate::parser::SourceLanguage::Rust
             {
                 palette.text_secondary
@@ -916,12 +1189,27 @@ pub fn show_graph_canvas(
         // Subtitle & Metrics row
         let sub_y = header_rect.max.y + 14.0 * camera.zoom;
         if sub_y < nrect.max.y {
+            let sub_text = if let Some(ref target) = node.symlink_target {
+                format!("symlink → {target}")
+            } else if is_pr_changed
+                && let Some(stats) = overlays.pr_blast.summary.changed_files.get(&node.rel_path)
+            {
+                format!("+{} / -{}  •  {} LOC", stats.added, stats.deleted, node.loc)
+            } else {
+                format!("{}  •  {} LOC", node.module_path, node.loc)
+            };
             card_painter.text(
                 Pos2::new(nrect.min.x + pad_x, sub_y),
                 Align2::LEFT_CENTER,
-                format!("{}  •  {} LOC", node.module_path, node.loc),
+                sub_text,
                 body_font.clone(),
-                muted_col,
+                if is_symlink_node {
+                    SYMLINK_CYAN
+                } else if is_pr_changed {
+                    PR_ORANGE
+                } else {
+                    muted_col
+                },
             );
         }
 
@@ -1016,16 +1304,105 @@ pub fn show_graph_canvas(
     }
 
     // Floating minimap & zoom controls (incremental-aware!)
-    let active_subset = overlays
-        .incremental
-        .active
-        .then_some(&overlays.incremental.visible_nodes);
+    let active_subset = if overlays.pr_blast.active {
+        Some(&overlays.pr_blast.visible_nodes)
+    } else if overlays.incremental.active {
+        Some(&overlays.incremental.visible_nodes)
+    } else {
+        None
+    };
     draw_minimap(ui, &painter, rect, graph, active_subset, camera, card_w, palette);
     draw_zoom_controls(ui, rect, camera, graph, active_subset, settings, palette);
 
-    // Prominent floating Incremental Exploration bar at the top of the canvas
-    // so users always have immediate one-click "← Back" and "Exit to Full Graph" navigation.
-    if overlays.incremental.active {
+    // Floating PR / Fork-PR Blast-Radius Summary Banner at the top of the canvas
+    if overlays.pr_blast.active {
+        let pb = &overlays.pr_blast;
+        let pr_count = pb.pr_changed_nodes.len();
+        let base_count = pb.base_affected_count();
+        let total_count = pb.visible_nodes.len();
+        let symlink_count = pb.symlink_edge_count;
+        let kind_tag = if pb.summary.is_fork {
+            "FORK PR BLAST RADIUS"
+        } else {
+            "PR BLAST RADIUS"
+        };
+        let header_text = format!(
+            "{}  ({} ← {})",
+            pb.summary.pr_label, pb.summary.base_ref, pb.summary.head_branch
+        );
+        egui::Area::new(egui::Id::new("pr_blast_floating_banner"))
+            .fixed_pos(Pos2::new(rect.min.x + 14.0, rect.min.y + 12.0))
+            .constrain_to(rect)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(palette.elevated_bg)
+                    .stroke(Stroke::new(1.5_f32, PR_ORANGE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            egui::Frame::new()
+                                .fill(PR_ORANGE)
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(kind_tag)
+                                            .size(10.0)
+                                            .strong()
+                                            .color(crate::theme::contrast_on(PR_ORANGE)),
+                                    );
+                                });
+                            let merge_base_tip = format!("Merge-base: {}", pb.summary.merge_base);
+                            ui.label(
+                                egui::RichText::new(header_text)
+                                    .monospace()
+                                    .size(11.5)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            )
+                            .on_hover_text(merge_base_tip);
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!("{pr_count} PR Changed"))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(PR_ORANGE),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("•  {base_count} Base Affected"))
+                                    .size(11.0)
+                                    .color(palette.text_primary),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("•  {total_count} Total"))
+                                    .size(11.0)
+                                    .color(palette.text_secondary),
+                            );
+                            if symlink_count > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("•  {symlink_count} Symlink(s)"))
+                                        .size(11.0)
+                                        .strong()
+                                        .color(SYMLINK_CYAN),
+                                );
+                            }
+                            ui.separator();
+                            if ui
+                                .small_button(
+                                    egui::RichText::new("Exit PR View ×").color(palette.error),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Restore the full repository graph")
+                                .clicked()
+                            {
+                                action = Some(CanvasAction::PrBlastExit);
+                            }
+                        });
+                    });
+            });
+    } else if overlays.incremental.active {
         let inc_label = overlays.incremental.label.clone();
         let vis_count = overlays.incremental.visible_nodes.len();
         let has_history = !overlays.incremental.history.is_empty();
@@ -1559,6 +1936,7 @@ mod tests {
                 unsafe_count: 0,
                 symbols: Vec::new(),
                 parse_error: None,
+                symlink_target: None,
                 pos: Pos2::ZERO,
                 pinned: false,
             })
@@ -1583,6 +1961,8 @@ mod tests {
                 label: None,
             },
         ];
+        let rel_to_node: HashMap<String, usize> =
+            nodes.iter().map(|n| (n.rel_path.clone(), n.id)).collect();
         let mut g = ProjectGraph {
             root: PathBuf::from("."),
             name: "demo".to_owned(),
@@ -1594,7 +1974,7 @@ mod tests {
             crates: Vec::new(),
             trait_impls: Vec::new(),
             path_to_node: HashMap::new(),
-            rel_to_node: HashMap::new(),
+            rel_to_node,
         };
         g.rebuild_adjacency();
         g
@@ -1629,5 +2009,80 @@ mod tests {
         inc.exit();
         assert!(!inc.active);
         assert!(inc.visible_nodes.is_empty());
+    }
+
+    #[test]
+    fn pr_blast_isolates_pr_changed_base_affected_and_symlinks() {
+        let mut g = make_chain_graph();
+        // Add an unrelated node (id 4) and a symlink edge (id 3 -> id 2)
+        g.nodes.push(GraphNode {
+            id: 4,
+            title: "src/unrelated.rs".to_owned(),
+            subtitle: "crate_b".to_owned(),
+            kind: NodeKind::File,
+            language: crate::parser::SourceLanguage::Rust,
+            crate_name: "crate_b".to_owned(),
+            module_path: "m4".to_owned(),
+            file_path: PathBuf::from("src/unrelated.rs"),
+            rel_path: "src/unrelated.rs".to_owned(),
+            loc: 10,
+            complexity: 1,
+            unsafe_count: 0,
+            symbols: Vec::new(),
+            parse_error: None,
+            symlink_target: None,
+            pos: Pos2::new(999.0, 999.0),
+            pinned: false,
+        });
+        g.rel_to_node.insert("src/unrelated.rs".to_owned(), 4);
+        g.nodes[3].symlink_target = Some("src/n2.rs".to_owned());
+        g.edges.push(GraphEdge {
+            from: 3,
+            to: 2,
+            kind: EdgeKind::Symlink,
+            label: Some("symlink → src/n2.rs".to_owned()),
+        });
+        g.rebuild_adjacency();
+
+        let mut changed_files = HashMap::new();
+        changed_files.insert(
+            "src/n2.rs".to_owned(),
+            FileDiffStats {
+                status: GitFileStatus::Modified,
+                added: 12,
+                deleted: 3,
+            },
+        );
+        let summary = PrDiffSummary {
+            pr_label: "Fork alice/fix".to_owned(),
+            base_ref: "main".to_owned(),
+            head_branch: "fork/alice-fix".to_owned(),
+            merge_base: "abc1234".to_owned(),
+            is_fork: true,
+            changed_files,
+        };
+
+        let mut pr = PrBlastState::default();
+        pr.activate(&mut g, summary, 240.0);
+        assert!(pr.active);
+        // Only n2 is PR-changed (orange)
+        assert_eq!(pr.pr_changed_nodes.len(), 1);
+        assert!(pr.pr_changed_nodes.contains(&2));
+        // Direct base impact: n1 (caller), n3 (callee & symlink source)
+        assert!(pr.direct_base_nodes.contains(&1));
+        assert!(pr.direct_base_nodes.contains(&3));
+        // Downstream 2-hop base impact: n0 (caller of n1)
+        assert!(pr.downstream_base_nodes.contains(&0));
+        // Unrelated node 4 must be hidden
+        assert!(!pr.visible_nodes.contains(&4));
+        assert_eq!(pr.symlink_edge_count, 1);
+        // Spatial ordering: PR-changed (left) < direct base (center) < downstream (right)
+        assert!(g.nodes[2].pos.x < g.nodes[1].pos.x);
+        assert!(g.nodes[1].pos.x < g.nodes[0].pos.x);
+
+        // Exiting restores original positions and clears PR state
+        pr.exit(&mut g);
+        assert!(!pr.active);
+        assert_eq!(g.nodes[2].pos, Pos2::ZERO);
     }
 }

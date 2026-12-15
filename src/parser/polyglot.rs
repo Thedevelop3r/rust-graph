@@ -60,6 +60,7 @@ pub fn parse_polyglot_source(
         symbols,
         trait_impls: Vec::new(),
         parse_error: None,
+        symlink_target: None,
     }
 }
 

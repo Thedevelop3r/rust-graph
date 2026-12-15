@@ -13,12 +13,13 @@ use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
 use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState};
 use crate::export::{ExportOptions, export_diagram_to_file_with_palette};
 use crate::git::{
-    FileDiffStats, checkout_branch, compute_diff_rows, create_and_checkout_branch, current_branch,
-    delete_local_branch, fetch_and_checkout_pr, git_fetch_all, git_pull_current,
-    git_stage_all_and_commit, git_stash_pop, git_stash_push, is_git_repo, list_branches,
-    list_remote_branches, list_remotes, load_commit_changed_files, load_commit_patch,
-    load_file_at_commit, load_file_blame, load_file_history, load_git_heatmap,
-    load_git_heatmap_against, load_repo_history, working_tree_changes,
+    FileDiffStats, PrDiffSummary, checkout_branch, compute_diff_rows, compute_pr_diff_against_base,
+    create_and_checkout_branch, current_branch, delete_local_branch, detect_base_ref,
+    fetch_and_checkout_pr, git_fetch_all, git_pull_current, git_stage_all_and_commit,
+    git_stash_pop, git_stash_push, is_git_repo, list_branches, list_remote_branches, list_remotes,
+    load_commit_changed_files, load_commit_patch, load_file_at_commit, load_file_blame,
+    load_file_history, load_git_heatmap, load_git_heatmap_against, load_repo_history,
+    working_tree_changes,
 };
 use crate::graph::analysis::{compute_audit, compute_blast_radius};
 use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
@@ -122,6 +123,7 @@ struct GitOpJobResult {
     toast: String,
     output: String,
     reload_workspace: bool,
+    pr_diff: Option<PrDiffSummary>,
     branch: Option<String>,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
@@ -158,6 +160,7 @@ pub struct RustGraphApp {
     git_branches: Vec<String>,
     heatmap_base_ref: Option<String>,
     git_heatmap: HashMap<String, FileDiffStats>,
+    pending_pr_blast: Option<PrDiffSummary>,
     loading_project: bool,
     loading_project_name: String,
     parse_progress: Option<Arc<ParseProgress>>,
@@ -250,6 +253,7 @@ impl RustGraphApp {
             git_branches: Vec::new(),
             heatmap_base_ref: None,
             git_heatmap: HashMap::new(),
+            pending_pr_blast: None,
             loading_project: false,
             loading_project_name: String::new(),
             parse_progress: None,
@@ -318,6 +322,56 @@ impl RustGraphApp {
             self.camera.target_pan = None;
             self.camera.target_zoom = None;
         }
+    }
+
+    fn reset_canvas_for_pr(&mut self) {
+        self.selected_node = None;
+        self.dragging_node = None;
+        self.context_menu = None;
+        self.overlays.blast_radius_active = false;
+        self.overlays.blast_radius = None;
+        self.overlays.audit_unsafe = false;
+        self.overlays.audit_complexity = false;
+        self.overlays.audit_cycles = false;
+        self.overlays.audit_orphans = false;
+        self.overlays.view_mode = GraphViewMode::Architecture;
+        self.active_tab = MainTab::Graph;
+        self.camera = CanvasCamera::default();
+    }
+
+    fn activate_pr_blast_on_current_graph(&mut self, pr_diff: PrDiffSummary) {
+        let card_w = self.settings.node_density.card_width();
+        self.reset_canvas_for_pr();
+        if let Some(g_arc) = &mut self.graph {
+            let g = Arc::make_mut(g_arc);
+            if self.overlays.incremental.active {
+                self.overlays.incremental.exit_and_restore(g);
+            }
+            self.overlays.pr_blast.activate(g, pr_diff, card_w);
+            let pr_n = self.overlays.pr_blast.pr_changed_nodes.len();
+            let base_n = self.overlays.pr_blast.base_affected_count();
+            let sym_n = self.overlays.pr_blast.symlink_edge_count;
+            if pr_n == 0 {
+                self.show_toast(
+                    "No source files in the graph differed from the base ref".to_owned(),
+                );
+            } else {
+                self.show_toast(format!(
+                    "PR Blast Radius: {pr_n} PR changed (orange), {base_n} base affected, {sym_n} symlink(s)"
+                ));
+            }
+            self.needs_initial_fit = true;
+        }
+    }
+
+    fn exit_pr_blast_mode(&mut self) {
+        if let Some(g_arc) = &mut self.graph {
+            let g = Arc::make_mut(g_arc);
+            self.overlays.pr_blast.exit(g);
+        } else {
+            self.overlays.pr_blast.active = false;
+        }
+        self.needs_initial_fit = true;
     }
 
     fn open_project(&mut self, input_path: PathBuf) {
@@ -458,8 +512,21 @@ impl RustGraphApp {
                     self.git_heatmap = job.git_heatmap;
                     self.audit = job.audit;
 
-                    // Auto-open mega-repos (> 500 files, multi-crate) in Containers view for instant 60fps clarity
-                    if job.graph.nodes.len() > 500 && job.graph.workspace_crate_count() > 1 {
+                    // If a PR or Fork-PR was just loaded, reset the canvas cleanly and isolate
+                    // only PR-changed/added files (orange) + affected base-branch files.
+                    if let Some(pr_diff) = self.pending_pr_blast.take() {
+                        let card_w = self.settings.node_density.card_width();
+                        self.reset_canvas_for_pr();
+                        self.overlays.incremental.exit();
+                        self.overlays.pr_blast.activate(&mut job.graph, pr_diff, card_w);
+                        self.needs_initial_fit = true;
+                        let pr_n = self.overlays.pr_blast.pr_changed_nodes.len();
+                        let base_n = self.overlays.pr_blast.base_affected_count();
+                        self.show_toast(format!(
+                            "PR Blast Radius: {pr_n} PR changed (orange), {base_n} base affected"
+                        ));
+                    } else if job.graph.nodes.len() > 500 && job.graph.workspace_crate_count() > 1 {
+                        // Auto-open mega-repos (> 500 files, multi-crate) in Containers view for instant 60fps clarity
                         self.overlays.view_mode = GraphViewMode::Containers;
                         self.camera.pan = egui::vec2(18.0, 20.0);
                         self.camera.zoom = 0.92;
@@ -518,6 +585,10 @@ impl RustGraphApp {
                 self.show_toast(res.toast);
             }
             if res.ok && res.reload_workspace {
+                if let Some(pr_diff) = res.pr_diff {
+                    self.pending_pr_blast = Some(pr_diff);
+                    self.git_ops_modal.open = false;
+                }
                 self.git_history.loaded_once = false;
                 if self.active_tab == MainTab::GitHistory {
                     self.open_repo_git_history();
@@ -525,6 +596,11 @@ impl RustGraphApp {
                 if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
                     self.open_project(root);
                 }
+            } else if res.ok
+                && let Some(pr_diff) = res.pr_diff
+            {
+                self.git_ops_modal.open = false;
+                self.activate_pr_blast_on_current_graph(pr_diff);
             }
             ctx.request_repaint();
         }
@@ -754,14 +830,17 @@ impl RustGraphApp {
             GitOpsAction::StashPop => "Popping stash...".to_owned(),
             GitOpsAction::StageAllAndCommit(_) => "Staging & committing...".to_owned(),
             GitOpsAction::FetchAndCheckoutPr { input, .. } => format!("Fetching PR {input}..."),
+            GitOpsAction::InspectBranchDiffOnCanvas { .. } => {
+                "Computing PR blast radius...".to_owned()
+            }
         };
         self.git_ops_modal.running = true;
         self.git_ops_modal.running_label = label;
 
         let tx = self.git_op_tx.clone();
         thread::spawn(move || {
-            let (ok, toast, output, reload_workspace) = match action {
-                GitOpsAction::RefreshMetadata => (true, String::new(), String::new(), false),
+            let (ok, toast, output, reload_workspace, pr_diff) = match action {
+                GitOpsAction::RefreshMetadata => (true, String::new(), String::new(), false, None),
                 GitOpsAction::CheckoutBranch { branch, is_remote } => {
                     match checkout_branch(&root, &branch, is_remote) {
                         Ok(out) => (
@@ -773,8 +852,9 @@ impl RustGraphApp {
                                 out
                             },
                             true,
+                            None,
                         ),
-                        Err(e) => (false, format!("Switch failed: {e}"), e, false),
+                        Err(e) => (false, format!("Switch failed: {e}"), e, false, None),
                     }
                 }
                 GitOpsAction::CreateBranch(name) => {
@@ -788,14 +868,15 @@ impl RustGraphApp {
                                 out
                             },
                             true,
+                            None,
                         ),
-                        Err(e) => (false, format!("Create branch failed: {e}"), e, false),
+                        Err(e) => (false, format!("Create branch failed: {e}"), e, false, None),
                     }
                 }
                 GitOpsAction::DeleteBranch(name) => {
                     match delete_local_branch(&root, &name, false) {
-                        Ok(out) => (true, format!("Deleted branch {name}"), out, false),
-                        Err(e) => (false, format!("Delete failed: {e}"), e, false),
+                        Ok(out) => (true, format!("Deleted branch {name}"), out, false, None),
+                        Err(e) => (false, format!("Delete failed: {e}"), e, false, None),
                     }
                 }
                 GitOpsAction::FetchAll => match git_fetch_all(&root) {
@@ -808,25 +889,32 @@ impl RustGraphApp {
                             out
                         },
                         false,
+                        None,
                     ),
-                    Err(e) => (false, format!("Fetch failed: {e}"), e, false),
+                    Err(e) => (false, format!("Fetch failed: {e}"), e, false, None),
                 },
                 GitOpsAction::PullCurrent => match git_pull_current(&root) {
-                    Ok(out) => (true, "Pulled latest changes".to_owned(), out, true),
-                    Err(e) => (false, format!("Pull failed: {e}"), e, false),
+                    Ok(out) => (true, "Pulled latest changes".to_owned(), out, true, None),
+                    Err(e) => (false, format!("Pull failed: {e}"), e, false, None),
                 },
                 GitOpsAction::StashPush(msg) => match git_stash_push(&root, &msg) {
-                    Ok(out) => (true, "Stashed working tree changes".to_owned(), out, true),
-                    Err(e) => (false, format!("Stash failed: {e}"), e, false),
+                    Ok(out) => (
+                        true,
+                        "Stashed working tree changes".to_owned(),
+                        out,
+                        true,
+                        None,
+                    ),
+                    Err(e) => (false, format!("Stash failed: {e}"), e, false, None),
                 },
                 GitOpsAction::StashPop => match git_stash_pop(&root) {
-                    Ok(out) => (true, "Restored latest stash".to_owned(), out, true),
-                    Err(e) => (false, format!("Stash pop failed: {e}"), e, false),
+                    Ok(out) => (true, "Restored latest stash".to_owned(), out, true, None),
+                    Err(e) => (false, format!("Stash pop failed: {e}"), e, false, None),
                 },
                 GitOpsAction::StageAllAndCommit(msg) => match git_stage_all_and_commit(&root, &msg)
                 {
-                    Ok(out) => (true, "Committed changes".to_owned(), out, true),
-                    Err(e) => (false, format!("Commit failed: {e}"), e, false),
+                    Ok(out) => (true, "Committed changes".to_owned(), out, true, None),
+                    Err(e) => (false, format!("Commit failed: {e}"), e, false, None),
                 },
                 GitOpsAction::FetchAndCheckoutPr {
                     input,
@@ -838,7 +926,7 @@ impl RustGraphApp {
                     &remote,
                     custom_local_branch.as_deref(),
                 ) {
-                    Ok((branch_name, out)) => (
+                    Ok((branch_name, out, diff)) => (
                         true,
                         format!("Checked out PR on branch {branch_name}"),
                         if out.is_empty() {
@@ -847,9 +935,41 @@ impl RustGraphApp {
                             out
                         },
                         true,
+                        Some(diff),
                     ),
-                    Err(e) => (false, format!("PR checkout failed: {e}"), e, false),
+                    Err(e) => (false, format!("PR checkout failed: {e}"), e, false, None),
                 },
+                GitOpsAction::InspectBranchDiffOnCanvas { base_ref } => {
+                    let head = current_branch(&root).unwrap_or_else(|| "HEAD".to_owned());
+                    let resolved_base = detect_base_ref(
+                        &root,
+                        if base_ref.is_empty() {
+                            None
+                        } else {
+                            Some(base_ref.as_str())
+                        },
+                        &head,
+                    );
+                    let is_fork = head.starts_with("fork/");
+                    let label = format!("Branch {head}");
+                    let diff = compute_pr_diff_against_base(
+                        &root,
+                        &resolved_base,
+                        "HEAD",
+                        label,
+                        is_fork,
+                    );
+                    (
+                        true,
+                        format!(
+                            "Loaded diff vs {resolved_base} ({} changed files)",
+                            diff.changed_files.len()
+                        ),
+                        String::new(),
+                        false,
+                        Some(diff),
+                    )
+                }
             };
 
             let res = GitOpJobResult {
@@ -857,6 +977,7 @@ impl RustGraphApp {
                 toast,
                 output,
                 reload_workspace,
+                pr_diff,
                 branch: current_branch(&root),
                 local_branches: list_branches(&root),
                 remote_branches: list_remote_branches(&root),
@@ -3060,11 +3181,19 @@ impl eframe::App for RustGraphApp {
                         self.last_canvas_rect = canvas_rect;
                         if self.needs_initial_fit {
                             if let Some(g) = &self.graph {
-                                self.camera.fit_graph(
-                                    canvas_rect,
-                                    g,
-                                    self.settings.node_density.card_width(),
-                                );
+                                let card_w = self.settings.node_density.card_width();
+                                if self.overlays.pr_blast.active
+                                    && !self.overlays.pr_blast.visible_nodes.is_empty()
+                                {
+                                    self.camera.fit_subset(
+                                        canvas_rect,
+                                        g,
+                                        Some(&self.overlays.pr_blast.visible_nodes),
+                                        card_w,
+                                    );
+                                } else {
+                                    self.camera.fit_graph(canvas_rect, g, card_w);
+                                }
                             }
                             self.needs_initial_fit = false;
                         }
@@ -3216,6 +3345,9 @@ impl eframe::App for RustGraphApp {
                                 }
                                 CanvasAction::IncrementalExit => {
                                     self.exit_incremental_mode();
+                                }
+                                CanvasAction::PrBlastExit => {
+                                    self.exit_pr_blast_mode();
                                 }
                             }
                         }

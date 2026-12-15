@@ -98,8 +98,8 @@ pub fn parse_workspace_with_progress(
         })
         .collect();
 
-    // Step 1: Collect candidate source files across all supported languages
-    let mut candidate_paths: Vec<(PathBuf, SourceLanguage)> = Vec::new();
+    // Step 1: Collect candidate source files (including explicit filesystem symlinks)
+    let mut candidate_paths: Vec<(PathBuf, SourceLanguage, Option<String>)> = Vec::new();
     let mut visited_paths = HashSet::new();
 
     for entry in WalkDir::new(&root)
@@ -144,15 +144,45 @@ pub fn parse_workspace_with_progress(
         .flatten()
     {
         let path = entry.path();
-        if !path.is_file() {
+        let is_symlink = entry.path_is_symlink();
+        if !is_symlink && !path.is_file() {
             continue;
         }
-        let Some(lang) = SourceLanguage::from_path(path) else {
+        let symlink_target = if is_symlink {
+            fs::read_link(path).ok().map(|raw_target| {
+                let resolved = if raw_target.is_absolute() {
+                    raw_target.clone()
+                } else {
+                    path.parent()
+                        .map(|p| p.join(&raw_target))
+                        .unwrap_or_else(|| raw_target.clone())
+                };
+                // Normalize lexical `..` segments against workspace root
+                let norm = fs::canonicalize(&resolved).unwrap_or(resolved);
+                if let Ok(rel) = norm.strip_prefix(&root) {
+                    rel.to_string_lossy().replace('\\', "/")
+                } else if let Ok(root_canon) = fs::canonicalize(&root)
+                    && let Ok(rel) = norm.strip_prefix(&root_canon)
+                {
+                    rel.to_string_lossy().replace('\\', "/")
+                } else {
+                    raw_target.to_string_lossy().replace('\\', "/")
+                }
+            })
+        } else {
+            None
+        };
+        let lang = SourceLanguage::from_path(path).or_else(|| {
+            symlink_target
+                .as_deref()
+                .and_then(|t| SourceLanguage::from_path(Path::new(t)))
+        });
+        let Some(lang) = lang else {
             continue;
         };
         let canonical = path.to_path_buf();
         if visited_paths.insert(canonical.clone()) {
-            candidate_paths.push((canonical, lang));
+            candidate_paths.push((canonical, lang, symlink_target));
         }
     }
 
@@ -190,8 +220,12 @@ pub fn parse_workspace_with_progress(
 
         let handle = builder.spawn(move || {
             let mut local_files = Vec::with_capacity(chunk_vec.len());
-            for (path, lang) in chunk_vec {
-                if let Ok(source) = fs::read_to_string(&path) {
+            for (path, lang, symlink_target) in chunk_vec {
+                let source_opt = fs::read_to_string(&path).ok().or_else(|| {
+                    // Keep broken/external symlinks visible on the graph even if target is unreadable
+                    symlink_target.as_ref().map(|_| String::new())
+                });
+                if let Some(source) = source_opt {
                     let rel_path = path
                         .strip_prefix(&root_c)
                         .unwrap_or(&path)
@@ -256,7 +290,7 @@ pub fn parse_workspace_with_progress(
 
                     let module_path = compute_module_path(&crate_rel, lang);
 
-                    let parsed = if lang == SourceLanguage::Rust {
+                    let mut parsed = if lang == SourceLanguage::Rust {
                         parse_rust_source_with_mode(
                             &path,
                             rel_path,
@@ -277,6 +311,7 @@ pub fn parse_workspace_with_progress(
                             &source,
                         )
                     };
+                    parsed.symlink_target = symlink_target;
                     local_files.push(parsed);
                 }
                 if let Some(ref p) = prog_c {

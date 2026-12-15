@@ -177,6 +177,7 @@ mod tests {
             unsafe_count: 0,
             symbols: Vec::new(),
             parse_error: None,
+            symlink_target: None,
             pos: Pos2::ZERO,
             pinned: false,
         }
