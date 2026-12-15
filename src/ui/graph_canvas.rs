@@ -1408,6 +1408,86 @@ pub fn show_graph_canvas(
                         });
                     });
             });
+
+        // Empty-state card for docs/CI-only PRs that have no tracked source nodes
+        if overlays.pr_blast.visible_nodes.is_empty() {
+            let mut non_src: Vec<(&String, &FileDiffStats)> =
+                overlays.pr_blast.summary.changed_files.iter().collect();
+            non_src.sort_by(|a, b| a.0.cmp(b.0));
+            egui::Area::new(egui::Id::new("pr_blast_empty_card"))
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .constrain_to(rect)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(palette.panel_bg)
+                        .stroke(Stroke::new(1.2_f32, palette.pr_changed))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(16.0)
+                        .show(ui, |ui| {
+                            ui.set_max_width(420.0);
+                            ui.label(
+                                egui::RichText::new("No Source Files Changed in This PR")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            if non_src.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "No differences were found between the PR head and the selected base ref.",
+                                    )
+                                    .small()
+                                    .color(palette.text_secondary),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} non-source file(s) changed (docs, config, assets, or CI):",
+                                        non_src.len()
+                                    ))
+                                    .small()
+                                    .color(palette.text_secondary),
+                                );
+                                ui.add_space(4.0);
+                                for (path, st) in non_src.iter().take(10) {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "• {path}  (+{} / -{})",
+                                            st.added, st.deleted
+                                        ))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(palette.pr_changed),
+                                    );
+                                }
+                                if non_src.len() > 10 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "… and {} more",
+                                            non_src.len() - 10
+                                        ))
+                                        .small()
+                                        .color(palette.text_muted),
+                                    );
+                                }
+                            }
+                            ui.add_space(10.0);
+                            if ui
+                                .button(
+                                    egui::RichText::new("Return to Full Graph")
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = Some(CanvasAction::PrBlastExit);
+                            }
+                        });
+                });
+        }
     } else if overlays.incremental.active {
         let inc_label = overlays.incremental.label.clone();
         let vis_count = overlays.incremental.visible_nodes.len();
