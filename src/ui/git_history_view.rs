@@ -1,3 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout, RichText, Stroke, Ui};
 
 use crate::config::{AppSettings, DiffViewMode};
@@ -38,6 +41,7 @@ pub struct GitHistoryState {
     pub goto_input: String,
     pub only_changes: bool,
     pub scroll_to_row: Option<usize>,
+    pub cached_fullfile_job: Option<(u64, egui::text::LayoutJob)>,
 }
 
 pub enum GitHistoryAction {
@@ -725,13 +729,30 @@ pub fn show_git_history_view(
                                         .or(state.selected_commit_file.as_deref())
                                         .map(std::path::Path::new)
                                         .and_then(crate::parser::SourceLanguage::from_path);
-                                    let job = highlight_rust_code(
-                                        &state.new_content,
-                                        palette,
-                                        code_sz,
-                                        file_lang,
-                                    );
-                                    ui.label(job);
+                                    let mut h = DefaultHasher::new();
+                                    state.new_content.hash(&mut h);
+                                    code_sz.to_bits().hash(&mut h);
+                                    file_lang.hash(&mut h);
+                                    palette.is_dark.hash(&mut h);
+                                    palette.accent.to_array().hash(&mut h);
+                                    palette.syntax.keyword.to_array().hash(&mut h);
+                                    let key = h.finish();
+                                    if state
+                                        .cached_fullfile_job
+                                        .as_ref()
+                                        .is_none_or(|(k, _)| *k != key)
+                                    {
+                                        let job = highlight_rust_code(
+                                            &state.new_content,
+                                            palette,
+                                            code_sz,
+                                            file_lang,
+                                        );
+                                        state.cached_fullfile_job = Some((key, job));
+                                    }
+                                    if let Some((_, job)) = &state.cached_fullfile_job {
+                                        ui.label(job.clone());
+                                    }
                                 }
                                 DiffViewMode::Unified => {
                                     for (_, row) in &visible_rows {
