@@ -719,7 +719,18 @@ pub fn show_git_history_view(
 
                             match settings.default_diff_mode {
                                 DiffViewMode::FullFile => {
-                                    let job = highlight_rust_code(&state.new_content, palette, code_sz);
+                                    let file_lang = state
+                                        .file_rel
+                                        .as_deref()
+                                        .or(state.selected_commit_file.as_deref())
+                                        .map(std::path::Path::new)
+                                        .and_then(crate::parser::SourceLanguage::from_path);
+                                    let job = highlight_rust_code(
+                                        &state.new_content,
+                                        palette,
+                                        code_sz,
+                                        file_lang,
+                                    );
                                     ui.label(job);
                                 }
                                 DiffViewMode::Unified => {

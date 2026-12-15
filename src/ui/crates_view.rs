@@ -735,9 +735,17 @@ pub fn show_crates_view(
                         ui.separator();
 
                         if k.is_workspace_member {
+                            let manifest_name = k
+                                .manifest_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Manifest");
+                            let is_cargo_manifest =
+                                manifest_name.eq_ignore_ascii_case("Cargo.toml");
+
                             if k.manifest_path.exists() {
                                 ui.menu_button(
-                                    RichText::new("Open Cargo.toml With  ▶")
+                                    RichText::new(format!("Open {manifest_name} With  ▶"))
                                         .strong()
                                         .color(palette.accent),
                                     |ui| {
@@ -770,13 +778,19 @@ pub fn show_crates_view(
                                         }
                                     },
                                 );
-                                if ui.button("Open Cargo.toml in Built-in Editor").clicked() {
+                                if ui
+                                    .button(format!("Open {manifest_name} in Built-in Editor"))
+                                    .clicked()
+                                {
                                     action = Some(CratesAction::OpenManifestInEditor(
                                         k.manifest_path.clone(),
                                     ));
                                     close_menu = true;
                                 }
-                                if ui.button("View Cargo.toml Git History").clicked() {
+                                if ui
+                                    .button(format!("View {manifest_name} Git History"))
+                                    .clicked()
+                                {
                                     action = Some(CratesAction::ViewManifestGitHistory(
                                         k.manifest_path.clone(),
                                     ));
@@ -796,11 +810,11 @@ pub fn show_crates_view(
                                 action = Some(CratesAction::ExploreCrateOneLayer(k.name.clone()));
                                 close_menu = true;
                             }
-                            if ui.button("Focus Crate on Architecture Graph").clicked() {
+                            if ui.button("Focus Package on Architecture Graph").clicked() {
                                 action = Some(CratesAction::JumpToCrateOnGraph(k.name.clone()));
                                 close_menu = true;
                             }
-                            if graph.has_rust_cargo {
+                            if graph.has_rust_cargo && is_cargo_manifest {
                                 ui.separator();
                                 if ui.button(format!("▶ cargo check -p {}", k.name)).clicked() {
                                     action = Some(CratesAction::RunCargoForCrate {
@@ -825,7 +839,7 @@ pub fn show_crates_view(
                                 }
                             }
                             ui.separator();
-                            if ui.button("Copy Crate Name & Version").clicked() {
+                            if ui.button("Copy Package Name & Version").clicked() {
                                 action = Some(CratesAction::CopyText(format!(
                                     "{} = \"{}\"",
                                     k.name, k.version
@@ -833,44 +847,129 @@ pub fn show_crates_view(
                                 close_menu = true;
                             }
                             if k.root_dir.exists()
-                                && ui.button("Reveal Crate Folder in Explorer").clicked()
+                                && ui.button("Reveal Package Folder in Explorer").clicked()
                             {
                                 action = Some(CratesAction::RevealCrateFolder(k.root_dir.clone()));
                                 close_menu = true;
                             }
                         } else {
-                            // External dependency tools
-                            if ui
-                                .button(
-                                    RichText::new("Open on crates.io  ↗")
-                                        .strong()
-                                        .color(palette.accent),
-                                )
-                                .clicked()
-                            {
-                                action = Some(CratesAction::OpenUrl(format!(
-                                    "https://crates.io/crates/{}",
-                                    k.name
-                                )));
-                                close_menu = true;
+                            // External dependency tools — route registry links by parent manifest ecosystem
+                            let parent_manifest = graph
+                                .crates
+                                .iter()
+                                .filter(|c| c.is_workspace_member)
+                                .find(|c| c.dependencies.iter().any(|d| d.name == k.name))
+                                .and_then(|c| c.manifest_path.file_name())
+                                .and_then(|n| n.to_str())
+                                .map(|s| s.to_ascii_lowercase());
+
+                            match parent_manifest.as_deref() {
+                                Some("package.json") => {
+                                    if ui
+                                        .button(
+                                            RichText::new("Open on npmjs.com  ↗")
+                                                .strong()
+                                                .color(palette.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(CratesAction::OpenUrl(format!(
+                                            "https://www.npmjs.com/package/{}",
+                                            k.name
+                                        )));
+                                        close_menu = true;
+                                    }
+                                    ui.separator();
+                                    if ui.button("Copy package.json Dependency Line").clicked() {
+                                        action = Some(CratesAction::CopyText(format!(
+                                            "\"{}\": \"{}\"",
+                                            k.name, k.version
+                                        )));
+                                        close_menu = true;
+                                    }
+                                }
+                                Some("go.mod") => {
+                                    if ui
+                                        .button(
+                                            RichText::new("Open on pkg.go.dev  ↗")
+                                                .strong()
+                                                .color(palette.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(CratesAction::OpenUrl(format!(
+                                            "https://pkg.go.dev/{}",
+                                            k.name
+                                        )));
+                                        close_menu = true;
+                                    }
+                                    ui.separator();
+                                    if ui.button("Copy go.mod Require Line").clicked() {
+                                        action = Some(CratesAction::CopyText(format!(
+                                            "require {} {}",
+                                            k.name, k.version
+                                        )));
+                                        close_menu = true;
+                                    }
+                                }
+                                Some("pyproject.toml") => {
+                                    if ui
+                                        .button(
+                                            RichText::new("Open on PyPI  ↗")
+                                                .strong()
+                                                .color(palette.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(CratesAction::OpenUrl(format!(
+                                            "https://pypi.org/project/{}/",
+                                            k.name
+                                        )));
+                                        close_menu = true;
+                                    }
+                                    ui.separator();
+                                    if ui.button("Copy Dependency Spec").clicked() {
+                                        action = Some(CratesAction::CopyText(format!(
+                                            "{}=={}",
+                                            k.name, k.version
+                                        )));
+                                        close_menu = true;
+                                    }
+                                }
+                                _ => {
+                                    if ui
+                                        .button(
+                                            RichText::new("Open on crates.io  ↗")
+                                                .strong()
+                                                .color(palette.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(CratesAction::OpenUrl(format!(
+                                            "https://crates.io/crates/{}",
+                                            k.name
+                                        )));
+                                        close_menu = true;
+                                    }
+                                    if ui.button("Open Docs on docs.rs  ↗").clicked() {
+                                        action = Some(CratesAction::OpenUrl(format!(
+                                            "https://docs.rs/{}",
+                                            k.name
+                                        )));
+                                        close_menu = true;
+                                    }
+                                    ui.separator();
+                                    if ui.button("Copy Cargo.toml Dependency Line").clicked() {
+                                        let clean_ver = k.version.trim_start_matches('^');
+                                        action = Some(CratesAction::CopyText(format!(
+                                            "{} = \"{}\"",
+                                            k.name, clean_ver
+                                        )));
+                                        close_menu = true;
+                                    }
+                                }
                             }
-                            if ui.button("Open Docs on docs.rs  ↗").clicked() {
-                                action = Some(CratesAction::OpenUrl(format!(
-                                    "https://docs.rs/{}",
-                                    k.name
-                                )));
-                                close_menu = true;
-                            }
-                            ui.separator();
-                            if ui.button("Copy Cargo.toml Dependency Line").clicked() {
-                                let clean_ver = k.version.trim_start_matches('^');
-                                action = Some(CratesAction::CopyText(format!(
-                                    "{} = \"{}\"",
-                                    k.name, clean_ver
-                                )));
-                                close_menu = true;
-                            }
-                            if ui.button("Copy Crate Name").clicked() {
+                            if ui.button("Copy Package Name").clicked() {
                                 action = Some(CratesAction::CopyText(k.name.clone()));
                                 close_menu = true;
                             }

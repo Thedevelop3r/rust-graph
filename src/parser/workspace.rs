@@ -85,10 +85,17 @@ pub fn parse_workspace_with_progress(
         });
     }
 
-    let member_roots: Vec<(String, PathBuf)> = crates
+    let member_roots: Vec<(String, PathBuf, Option<String>)> = crates
         .iter()
         .filter(|c| c.is_workspace_member)
-        .map(|c| (c.name.clone(), c.root_dir.clone()))
+        .map(|c| {
+            let mfile = c
+                .manifest_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            (c.name.clone(), c.root_dir.clone(), mfile)
+        })
         .collect();
 
     // Step 1: Collect candidate source files across all supported languages
@@ -193,9 +200,15 @@ pub fn parse_workspace_with_progress(
 
                     let (crate_name, crate_root) = member_roots_c
                         .iter()
-                        .filter(|(_, dir)| path.starts_with(dir))
-                        .max_by_key(|(_, dir)| dir.as_os_str().len())
-                        .map(|(n, d)| (n.clone(), d.clone()))
+                        .filter(|(_, dir, _)| path.starts_with(dir))
+                        .max_by_key(|(_, dir, mfile)| {
+                            (
+                                dir.as_os_str().len(),
+                                manifest_matches_language(mfile.as_deref(), lang),
+                                mfile.as_deref() == Some("cargo.toml"),
+                            )
+                        })
+                        .map(|(n, d, _)| (n.clone(), d.clone()))
                         .unwrap_or_else(|| (ws_name_c.clone(), root_c.clone()));
 
                     let crate_rel = path
@@ -298,6 +311,19 @@ pub fn parse_workspace_with_progress(
         crates,
         files,
     })
+}
+
+fn manifest_matches_language(manifest_file: Option<&str>, lang: SourceLanguage) -> bool {
+    match manifest_file {
+        Some("cargo.toml") => lang == SourceLanguage::Rust,
+        Some("package.json") => {
+            matches!(lang, SourceLanguage::JavaScript | SourceLanguage::TypeScript)
+        }
+        Some("go.mod") => lang == SourceLanguage::Go,
+        Some("pyproject.toml") => lang == SourceLanguage::Python,
+        Some("cmakelists.txt") => matches!(lang, SourceLanguage::C | SourceLanguage::Cpp),
+        _ => false,
+    }
 }
 
 fn compute_module_path(crate_rel: &str, lang: SourceLanguage) -> String {

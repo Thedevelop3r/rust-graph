@@ -325,12 +325,20 @@ fn resolve_polyglot_import(
                 base.clone(),
                 format!("{base}.ts"),
                 format!("{base}.tsx"),
+                format!("{base}.mts"),
+                format!("{base}.cts"),
                 format!("{base}.js"),
                 format!("{base}.jsx"),
+                format!("{base}.mjs"),
+                format!("{base}.cjs"),
                 format!("{base}/index.ts"),
                 format!("{base}/index.tsx"),
+                format!("{base}/index.mts"),
+                format!("{base}/index.cts"),
                 format!("{base}/index.js"),
                 format!("{base}/index.jsx"),
+                format!("{base}/index.mjs"),
+                format!("{base}/index.cjs"),
             ] {
                 if let Some(&id) = rel_to_node.get(&cand) {
                     return vec![id];

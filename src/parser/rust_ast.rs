@@ -557,7 +557,21 @@ fn fallback_scan(
 fn extract_rust_ffi_refs(source: &str) -> Vec<String> {
     let mut refs = Vec::new();
     let mut in_extern_c = false;
+    let mut pending_extern_c = false;
     let mut brace_depth = 0i32;
+
+    let push_ffi_fn = |line: &str, refs: &mut Vec<String>| {
+        if let Some(after_fn) = line.split("fn ").nth(1)
+            && let Some(sym) = after_fn.split(['(', '<', ' ']).next()
+            && !sym.is_empty()
+            && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            let key = format!("ffi:{sym}");
+            if !refs.contains(&key) {
+                refs.push(key);
+            }
+        }
+    };
 
     for raw_line in source.lines() {
         let line = raw_line.trim();
@@ -576,9 +590,11 @@ fn extract_rust_ffi_refs(source: &str) -> Vec<String> {
                     || lower.ends_with(".hpp")
                     || lower.ends_with(".hh"))
                     && !quoted.contains(' ')
-                    && !refs.iter().any(|r| r == quoted)
                 {
-                    refs.push(quoted.replace('\\', "/"));
+                    let normalized = quoted.replace('\\', "/");
+                    if !refs.iter().any(|r| r == &normalized) {
+                        refs.push(normalized);
+                    }
                 }
                 rest = tail;
             } else {
@@ -586,23 +602,31 @@ fn extract_rust_ffi_refs(source: &str) -> Vec<String> {
             }
         }
 
-        if line.contains("extern \"C\"") && line.contains('{') {
-            in_extern_c = true;
-            brace_depth = 0;
+        if line.contains("extern \"C\"") {
+            if line.contains("fn ") {
+                // Single-line C ABI export or function item: `pub extern "C" fn exported(...)`
+                push_ffi_fn(line, &mut refs);
+            } else if line.contains('{') {
+                in_extern_c = true;
+                pending_extern_c = false;
+                brace_depth = 0;
+            } else {
+                pending_extern_c = true;
+            }
+        } else if pending_extern_c {
+            if line.contains('{') {
+                in_extern_c = true;
+                pending_extern_c = false;
+                brace_depth = 0;
+            } else if line.contains(';') {
+                pending_extern_c = false;
+            }
         }
+
         if in_extern_c {
             brace_depth += line.chars().filter(|&c| c == '{').count() as i32;
             brace_depth -= line.chars().filter(|&c| c == '}').count() as i32;
-            if let Some(after_fn) = line.split("fn ").nth(1)
-                && let Some(sym) = after_fn.split(['(', '<', ' ']).next()
-                && !sym.is_empty()
-                && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                let key = format!("ffi:{sym}");
-                if !refs.contains(&key) {
-                    refs.push(key);
-                }
-            }
+            push_ffi_fn(line, &mut refs);
             if brace_depth <= 0 {
                 in_extern_c = false;
             }
@@ -698,5 +722,23 @@ mod tests {
         assert!(parsed.parse_error.is_some());
         assert!(parsed.symbols.iter().any(|s| s.name == "broken_fn"));
         assert!(parsed.symbols.iter().any(|s| s.name == "StillFound"));
+    }
+
+    #[test]
+    fn extracts_multiline_extern_c_and_exported_c_abi_fns() {
+        let src = r#"
+            extern "C"
+            {
+                fn imported_from_c(x: i32) -> i32;
+            }
+            #[no_mangle]
+            pub extern "C" fn exported_to_c(v: i32) -> i32 { v }
+            const HDR1: &str = "csrc\\codec.h";
+            const HDR2: &str = "csrc/codec.h";
+        "#;
+        let refs = extract_rust_ffi_refs(src);
+        assert!(refs.iter().any(|r| r == "ffi:imported_from_c"));
+        assert!(refs.iter().any(|r| r == "ffi:exported_to_c"));
+        assert_eq!(refs.iter().filter(|r| r.as_str() == "csrc/codec.h").count(), 1);
     }
 }

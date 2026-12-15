@@ -390,7 +390,15 @@ pub fn show_code_editor(
                         }
                     });
 
-                    if !ui_state.read_only && ui.button("Format").clicked() {
+                    let is_rust_file = crate::parser::SourceLanguage::from_path(&tab.path)
+                        == Some(crate::parser::SourceLanguage::Rust);
+                    if !ui_state.read_only
+                        && is_rust_file
+                        && ui
+                            .button("Format")
+                            .on_hover_text("Format with rustfmt")
+                            .clicked()
+                    {
                         if let Err(e) = tab.save_atomic() {
                             action = Some(EditorAction::ShowToast(format!("Save failed: {e}")));
                         } else {
@@ -721,6 +729,7 @@ pub fn show_code_editor(
 
                         // Syntax-highlighted TextEdit: NEVER soft-wrap when `word_wrap` is false,
                         // preventing zoom-induced line-number drift at any font size (8pt–32pt).
+                        let file_lang = crate::parser::SourceLanguage::from_path(&tab.path);
                         let mut layouter = move |ui: &Ui, text: &str, wrap_width: f32| {
                             let mut job = highlight_rust_code_with_highlight(
                                 text,
@@ -728,6 +737,7 @@ pub fn show_code_editor(
                                 code_size,
                                 hl_line,
                                 hl_sym.as_deref(),
+                                file_lang,
                             );
                             job.wrap.max_width = if word_wrap && wrap_width.is_finite() {
                                 wrap_width

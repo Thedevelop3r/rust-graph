@@ -1,6 +1,7 @@
 use egui::text::LayoutJob;
 use egui::{Color32, FontFamily, FontId, TextFormat};
 
+use crate::parser::SourceLanguage;
 use crate::theme::ThemePalette;
 
 const RUST_KEYWORDS: &[&str] = &[
@@ -29,8 +30,13 @@ const RUST_PRIMITIVES: &[&str] = &[
     "byte", "rune", "error", "Object", "List", "Map",
 ];
 
-pub fn highlight_rust_code(code: &str, palette: &ThemePalette, font_size: f32) -> LayoutJob {
-    highlight_rust_code_with_highlight(code, palette, font_size, None, None)
+pub fn highlight_rust_code(
+    code: &str,
+    palette: &ThemePalette,
+    font_size: f32,
+    lang: Option<SourceLanguage>,
+) -> LayoutJob {
+    highlight_rust_code_with_highlight(code, palette, font_size, None, None, lang)
 }
 
 pub fn highlight_rust_code_with_highlight(
@@ -39,6 +45,7 @@ pub fn highlight_rust_code_with_highlight(
     font_size: f32,
     highlight_line: Option<usize>,
     highlight_symbol: Option<&str>,
+    lang: Option<SourceLanguage>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let font_id = FontId::new(font_size, FontFamily::Monospace);
@@ -127,21 +134,40 @@ pub fn highlight_rust_code_with_highlight(
                 continue;
             }
 
-            // Attribute #[...] or #![...]
-            if bytes[i] == b'#' && i + 1 < len && (bytes[i + 1] == b'[' || bytes[i + 1] == b'!') {
-                let tok = &line[i..];
-                job.append(tok, 0.0, make_fmt(syn.attribute, tok));
-                break;
+            // Attribute #[...] / #![...], C/C++ preprocessor (#include/#define/...), or Python/config # comment
+            if bytes[i] == b'#' {
+                if i + 1 < len && (bytes[i + 1] == b'[' || bytes[i + 1] == b'!') {
+                    let tok = &line[i..];
+                    job.append(tok, 0.0, make_fmt(syn.attribute, tok));
+                    break;
+                }
+                if matches!(lang, Some(SourceLanguage::C | SourceLanguage::Cpp)) {
+                    let tok = &line[i..];
+                    job.append(tok, 0.0, make_fmt(syn.attribute, tok));
+                    break;
+                }
+                if !matches!(lang, Some(SourceLanguage::Rust)) {
+                    let tok = &line[i..];
+                    job.append(tok, 0.0, make_fmt(syn.comment, tok));
+                    break;
+                }
             }
 
-            // String literal (bounded to current line for guaranteed zero line-drift)
-            if bytes[i] == b'"' {
+            // Double-quoted or JS/TS template backtick string literal (bounded to current line)
+            if bytes[i] == b'"'
+                || (bytes[i] == b'`'
+                    && matches!(
+                        lang,
+                        Some(SourceLanguage::JavaScript | SourceLanguage::TypeScript)
+                    ))
+            {
+                let quote = bytes[i];
                 let start = i;
                 i += 1;
                 while i < len {
                     if bytes[i] == b'\\' && i + 1 < len {
                         i += 2;
-                    } else if bytes[i] == b'"' {
+                    } else if bytes[i] == quote {
                         i += 1;
                         break;
                     } else {
@@ -153,9 +179,32 @@ pub fn highlight_rust_code_with_highlight(
                 continue;
             }
 
-            // Char literal ('x', '"', '\n', '\'') or lifetime ('a, 'static)
+            // Single-quoted string (JS/TS/Python) OR Rust char literal ('x', '\n') / lifetime ('a, 'static)
             if bytes[i] == b'\'' {
                 let start = i;
+                if matches!(
+                    lang,
+                    Some(
+                        SourceLanguage::JavaScript
+                            | SourceLanguage::TypeScript
+                            | SourceLanguage::Python
+                    )
+                ) {
+                    i += 1;
+                    while i < len {
+                        if bytes[i] == b'\\' && i + 1 < len {
+                            i += 2;
+                        } else if bytes[i] == b'\'' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    let tok = &line[start..i];
+                    job.append(tok, 0.0, make_fmt(syn.string, tok));
+                    continue;
+                }
                 // Escaped char literal like '\n', '\\', '\''
                 if i + 3 < len && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
                     i += 4;

@@ -175,23 +175,64 @@ fn parse_c_cpp(
             }
         }
 
-        // C/C++ function declarations & definitions (skip control flow statements)
+        // C/C++ function declarations & definitions (skip control flow, assignments, and calls)
         if line.contains('(')
             && !line.starts_with('#')
-            && !line.starts_with("if")
-            && !line.starts_with("for")
-            && !line.starts_with("while")
-            && !line.starts_with("switch")
-            && !line.starts_with("return")
-            && !line.starts_with("else")
             && (line.ends_with('{') || line.ends_with('}') || line.ends_with(')') || line.ends_with(';'))
-            && let Some((before_paren, _)) = line.split_once('(')
+            && let Some((before_paren, after_paren)) = line.split_once('(')
+            && !before_paren.contains('=')
+            && !before_paren.contains('.')
+            && !before_paren.contains("->")
+            && !before_paren.contains(';')
         {
+            let after_trim = after_paren.trim_start();
+            let looks_like_value_call = line.ends_with(';')
+                && (after_trim.starts_with(|c: char| c.is_ascii_digit())
+                    || after_trim.starts_with('"')
+                    || after_trim.starts_with('\''));
+
             let tokens: Vec<&str> = before_paren.split_whitespace().collect();
-            if tokens.len() >= 2 {
+            let first_tok = tokens.first().copied().unwrap_or("");
+            let is_stmt_kw = matches!(
+                first_tok,
+                "if" | "for"
+                    | "while"
+                    | "switch"
+                    | "return"
+                    | "else"
+                    | "case"
+                    | "delete"
+                    | "new"
+                    | "throw"
+                    | "typedef"
+                    | "using"
+                    | "sizeof"
+                    | "co_return"
+                    | "co_await"
+                    | "catch"
+                    | "goto"
+                    | "do"
+            );
+
+            if !looks_like_value_call && !is_stmt_kw && tokens.len() >= 2 {
                 let raw_name = tokens[tokens.len() - 1].trim_start_matches(['*', '&']);
                 let clean_name = raw_name.rsplit("::").next().unwrap_or(raw_name);
-                if is_ident(clean_name) && !matches!(clean_name, "if" | "for" | "while" | "switch" | "sizeof" | "return") {
+                if is_ident(clean_name)
+                    && !matches!(
+                        clean_name,
+                        "if" | "for"
+                            | "while"
+                            | "switch"
+                            | "sizeof"
+                            | "return"
+                            | "delete"
+                            | "new"
+                            | "throw"
+                            | "catch"
+                            | "typedef"
+                            | "using"
+                    )
+                {
                     let is_pub = !tokens.contains(&"static");
                     symbols.push(ParsedSymbol {
                         name: raw_name.to_owned(),
@@ -202,7 +243,7 @@ fn parse_c_cpp(
                         is_unsafe: false,
                         calls: Vec::new(),
                     });
-                    if is_pub {
+                    if is_pub && clean_name != "main" {
                         let key = format!("ffi:{clean_name}");
                         if !ffi_refs.contains(&key) {
                             ffi_refs.push(key);
@@ -374,10 +415,21 @@ fn parse_python(
         *complexity += count_branch_complexity(line);
 
         if let Some(rest) = line.strip_prefix("from ") {
-            if let Some((module, _)) = rest.split_once(" import ") {
+            if let Some((module, imported)) = rest.split_once(" import ") {
                 let m = module.trim();
                 if !m.is_empty() {
-                    use_paths.push(m.to_owned());
+                    if m.chars().all(|c| c == '.') {
+                        // Relative import like `from . import helpers, utils as u`
+                        let clean_imp = imported.trim().trim_matches(['(', ')']);
+                        for item in clean_imp.split(',') {
+                            let ident = item.split_whitespace().next().unwrap_or("");
+                            if is_ident(ident) {
+                                use_paths.push(format!("{m}{ident}"));
+                            }
+                        }
+                    } else {
+                        use_paths.push(m.to_owned());
+                    }
                 }
             }
         } else if let Some(rest) = line.strip_prefix("import ") {
@@ -631,5 +683,38 @@ mod tests {
         assert!(gf.use_paths.iter().any(|p| p == "myproj/pkg/net"));
         assert!(gf.symbols.iter().any(|s| s.name == "Server" && s.kind == SymbolKind::Struct));
         assert!(gf.symbols.iter().any(|s| s.name == "Start" && s.is_pub));
+    }
+
+    #[test]
+    fn avoids_c_cpp_false_positives_and_parses_python_dot_imports() {
+        let cpp_src = "int main() {\n    int x = compute(42);\n    std::vector<int> v(10);\n    return x;\n}\nint real_api(int n);\n";
+        let cf = parse_polyglot_source(
+            Path::new("native/app.cpp"),
+            "native/app.cpp".into(),
+            "native".into(),
+            "native::app".into(),
+            SourceLanguage::Cpp,
+            false,
+            cpp_src,
+        );
+        assert!(cf.symbols.iter().any(|s| s.name == "real_api"));
+        assert!(!cf.symbols.iter().any(|s| s.name == "compute"));
+        assert!(!cf.symbols.iter().any(|s| s.name == "v"));
+        assert!(cf.ffi_refs.iter().any(|r| r == "ffi:real_api"));
+        assert!(!cf.ffi_refs.iter().any(|r| r == "ffi:main"));
+
+        let py_src = "from . import helpers, utils as u\nfrom .. import config\n";
+        let pf = parse_polyglot_source(
+            Path::new("pkg/sub/mod.py"),
+            "pkg/sub/mod.py".into(),
+            "pkg".into(),
+            "pkg::sub::mod".into(),
+            SourceLanguage::Python,
+            false,
+            py_src,
+        );
+        assert!(pf.use_paths.iter().any(|p| p == ".helpers"));
+        assert!(pf.use_paths.iter().any(|p| p == ".utils"));
+        assert!(pf.use_paths.iter().any(|p| p == "..config"));
     }
 }
