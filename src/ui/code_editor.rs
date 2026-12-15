@@ -1,7 +1,10 @@
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout, RichText, Stroke, Ui};
 
@@ -105,6 +108,8 @@ pub struct EditorUiState {
     pub scroll_to_line: Option<usize>,
     pub highlighted_line: Option<usize>,
     pub highlighted_symbol: Option<String>,
+    pub cached_galley: Option<(u64, Arc<egui::Galley>)>,
+    pub cached_gutter: Option<(u64, egui::text::LayoutJob, Vec<usize>)>,
 }
 
 pub enum EditorAction {
@@ -682,17 +687,33 @@ pub fn show_code_editor(
                             (editor_w - 72.0).max(260.0)
                         };
 
-                        // Tinted line number gutter — stays 1:1 with code lines at ALL zoom levels,
-                        // including soft-wrapped lines when Word Wrap is enabled.
-                        if settings.show_line_numbers {
+                        // Tinted line number gutter — cached across frames so large files & word-wrap
+                        // never re-layout every line at 60Hz while staying 1:1 at ALL zoom levels.
+                        let gutter_key = {
+                            let mut h = DefaultHasher::new();
+                            tab.content.hash(&mut h);
+                            code_size.to_bits().hash(&mut h);
+                            hl_line.hash(&mut h);
+                            word_wrap.hash(&mut h);
+                            (if word_wrap { edit_w.round() as i32 } else { 0 }).hash(&mut h);
+                            palette.is_dark.hash(&mut h);
+                            palette.accent.to_array().hash(&mut h);
+                            h.finish()
+                        };
+                        if ui_state
+                            .cached_gutter
+                            .as_ref()
+                            .is_none_or(|(k, _, _)| *k != gutter_key)
+                        {
                             let lines: Vec<&str> = tab.content.split('\n').collect();
                             let line_count = lines.len().max(1);
                             let mut gutter_job = egui::text::LayoutJob::default();
+                            let mut visual_rows_vec = Vec::with_capacity(line_count);
                             let g_font = FontId::new(code_size, FontFamily::Monospace);
 
                             for (idx, line_str) in lines.iter().enumerate() {
                                 let n = idx + 1;
-                                let is_hl = ui_state.highlighted_line == Some(n);
+                                let is_hl = hl_line == Some(n);
                                 let col = if is_hl {
                                     palette.accent
                                 } else {
@@ -703,7 +724,6 @@ pub fn show_code_editor(
                                     fmt.background = palette.accent_soft;
                                 }
 
-                                // If word wrap is enabled, count how many visual rows this logical line spans
                                 let visual_rows = if word_wrap && !line_str.is_empty() {
                                     let mut measure = egui::text::LayoutJob::single_section(
                                         (*line_str).to_owned(),
@@ -714,6 +734,7 @@ pub fn show_code_editor(
                                 } else {
                                     1
                                 };
+                                visual_rows_vec.push(visual_rows);
 
                                 let is_last_logical = n == line_count;
                                 if visual_rows == 1 {
@@ -735,19 +756,48 @@ pub fn show_code_editor(
                                     }
                                 }
                             }
+                            ui_state.cached_gutter = Some((gutter_key, gutter_job, visual_rows_vec));
+                        }
+                        if settings.show_line_numbers
+                            && let Some((_, gutter_job, _)) = &ui_state.cached_gutter
+                        {
                             Frame::new()
                                 .fill(palette.panel_bg)
                                 .inner_margin(egui::Margin::symmetric(4, 0))
                                 .show(ui, |ui| {
-                                    ui.add(egui::Label::new(gutter_job).selectable(false));
+                                    ui.add(egui::Label::new(gutter_job.clone()).selectable(false));
                                 });
                             ui.separator();
                         }
 
-                        // Syntax-highlighted TextEdit: NEVER soft-wrap when `word_wrap` is false,
-                        // preventing zoom-induced line-number drift at any font size (8pt–32pt).
+                        // Syntax-highlighted TextEdit with per-frame Galley cache:
+                        // NEVER re-tokenizes unchanged frames and NEVER soft-wraps when `word_wrap` is false.
                         let file_lang = crate::parser::SourceLanguage::from_path(&tab.path);
+                        let galley_cache = &mut ui_state.cached_galley;
                         let mut layouter = move |ui: &Ui, text: &str, wrap_width: f32| {
+                            let eff_w = if word_wrap && wrap_width.is_finite() {
+                                wrap_width.round() as i32
+                            } else {
+                                -1
+                            };
+                            let mut h = DefaultHasher::new();
+                            text.hash(&mut h);
+                            code_size.to_bits().hash(&mut h);
+                            hl_line.hash(&mut h);
+                            hl_sym.hash(&mut h);
+                            eff_w.hash(&mut h);
+                            file_lang.hash(&mut h);
+                            pal.is_dark.hash(&mut h);
+                            pal.accent.to_array().hash(&mut h);
+                            pal.syntax.keyword.to_array().hash(&mut h);
+                            let key = h.finish();
+
+                            if let Some((k, cached)) = galley_cache
+                                && *k == key
+                            {
+                                return Arc::clone(cached);
+                            }
+
                             let mut job = highlight_rust_code_with_highlight(
                                 text,
                                 &pal,
@@ -761,7 +811,9 @@ pub fn show_code_editor(
                             } else {
                                 f32::INFINITY
                             };
-                            ui.fonts(|f| f.layout_job(job))
+                            let galley = ui.fonts(|f| f.layout_job(job));
+                            *galley_cache = Some((key, Arc::clone(&galley)));
+                            galley
                         };
 
                         let mut edit = egui::TextEdit::multiline(&mut tab.content)
