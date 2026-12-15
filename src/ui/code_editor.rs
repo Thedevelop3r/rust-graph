@@ -828,27 +828,40 @@ pub fn show_code_editor(
                         }
                         ui.add(edit);
 
-                        // Optional inline Git Blame column
+                        // Optional inline Git Blame column (matches zoomed `code_size` and wrapped row count 1:1)
                         if settings.show_inline_blame && !tab.blame.is_empty() {
-                            let line_count = tab.content.lines().count().max(1);
+                            let line_count = tab.content.split('\n').count().max(1);
+                            let visual_rows_opt = ui_state
+                                .cached_gutter
+                                .as_ref()
+                                .map(|(_, _, vr)| vr.as_slice());
                             let mut blame_text = String::new();
-                            for n in 1..=line_count {
+                            for idx in 0..line_count {
+                                let n = idx + 1;
+                                let vrows = visual_rows_opt
+                                    .and_then(|vr| vr.get(idx).copied())
+                                    .unwrap_or(1)
+                                    .max(1);
                                 if let Some(b) = tab.blame.get(&n) {
                                     blame_text.push_str(&format!(
-                                        "{} • {} • {}\n",
+                                        "{} • {} • {}",
                                         b.author, b.relative_time, b.summary
                                     ));
-                                } else {
+                                }
+                                let is_last = n == line_count;
+                                if !is_last || vrows > 1 {
                                     blame_text.push('\n');
+                                }
+                                for r in 1..vrows {
+                                    if !(is_last && r + 1 == vrows) {
+                                        blame_text.push('\n');
+                                    }
                                 }
                             }
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(blame_text)
-                                        .font(FontId::new(
-                                            (settings.code_font_size - 1.5).max(9.5),
-                                            FontFamily::Monospace,
-                                        ))
+                                        .font(FontId::new(code_size, FontFamily::Monospace))
                                         .color(palette.text_muted),
                                 )
                                 .selectable(false),
