@@ -338,19 +338,31 @@ fn show_containers_view(
         return None;
     }
 
-    // Inter-crate edges derived from file edges + Cargo dependencies
-    let mut crate_edges: HashSet<(String, String)> = HashSet::new();
+    // Inter-crate edges derived from file edges + manifest dependencies (preserving FFI & Symlink kinds)
+    let mut crate_edges: HashMap<(String, String), EdgeKind> = HashMap::new();
     for e in &graph.edges {
         if let (Some(a), Some(b)) = (graph.node_by_id(e.from), graph.node_by_id(e.to))
             && a.crate_name != b.crate_name
         {
-            crate_edges.insert((a.crate_name.clone(), b.crate_name.clone()));
+            let key = (a.crate_name.clone(), b.crate_name.clone());
+            crate_edges
+                .entry(key)
+                .and_modify(|prev| {
+                    if e.kind == EdgeKind::Symlink
+                        || (e.kind == EdgeKind::FfiBinding && *prev != EdgeKind::Symlink)
+                    {
+                        *prev = e.kind;
+                    }
+                })
+                .or_insert(e.kind);
         }
     }
     for k in graph.crates.iter().filter(|c| c.is_workspace_member) {
         for d in &k.dependencies {
             if by_crate.contains_key(&d.name) && k.name != d.name {
-                crate_edges.insert((k.name.clone(), d.name.clone()));
+                crate_edges
+                    .entry((k.name.clone(), d.name.clone()))
+                    .or_insert(EdgeKind::Import);
             }
         }
     }
@@ -392,7 +404,7 @@ fn show_containers_view(
             .map(|(name, _)| name.as_str())
     });
     let dense_crates = crate_edges.len() > 40;
-    for (from_c, to_c) in &crate_edges {
+    for ((from_c, to_c), edge_kind) in &crate_edges {
         let (Some(&r1), Some(&r2)) = (crate_rects.get(from_c), crate_rects.get(to_c)) else {
             continue;
         };
@@ -402,15 +414,18 @@ fn show_containers_view(
         let touches_hov = hovered_crate.is_some_and(|h| h == from_c || h == to_c);
         let alpha = if touches_hov {
             225
+        } else if matches!(edge_kind, EdgeKind::Symlink | EdgeKind::FfiBinding) {
+            210
         } else if dense_crates {
             34
         } else {
             150
         };
-        let base_col = if touches_hov {
-            palette.accent
-        } else {
-            palette.crate_color
+        let base_col = match edge_kind {
+            EdgeKind::Symlink => palette.symlink_color,
+            EdgeKind::FfiBinding => palette.var_color,
+            _ if touches_hov => palette.accent,
+            _ => palette.crate_color,
         };
         let p1 = r1.center();
         let p2 = r2.center();
@@ -1638,7 +1653,7 @@ fn show_radial_chord_view(
         .map(|(i, n)| (n.as_str(), i))
         .collect();
 
-    let mut coupling: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut coupling: HashMap<(usize, usize), (usize, EdgeKind)> = HashMap::new();
     for e in &graph.edges {
         let (Some(a), Some(b)) = (graph.node_by_id(e.from), graph.node_by_id(e.to)) else {
             continue;
@@ -1666,7 +1681,17 @@ fn show_radial_chord_view(
         if let (Some(&ia), Some(&ib)) = (name_to_idx.get(ka), name_to_idx.get(kb))
             && ia != ib
         {
-            *coupling.entry((ia, ib)).or_insert(0) += 1;
+            coupling
+                .entry((ia, ib))
+                .and_modify(|(w, k)| {
+                    *w += 1;
+                    if e.kind == EdgeKind::Symlink
+                        || (e.kind == EdgeKind::FfiBinding && *k != EdgeKind::Symlink)
+                    {
+                        *k = e.kind;
+                    }
+                })
+                .or_insert((1, e.kind));
         }
     }
 
@@ -1699,7 +1724,7 @@ fn show_radial_chord_view(
     });
 
     // Draw inward quadratic bezier coupling arcs
-    for (&(ia, ib), &weight) in &coupling {
+    for (&(ia, ib), &(weight, edge_kind)) in &coupling {
         let p1 = ring_pts[ia];
         let p2 = ring_pts[ib];
         let active = state
@@ -1708,13 +1733,16 @@ fn show_radial_chord_view(
             .unwrap_or(true);
         let alpha = if state.radial_hovered.is_some() {
             if active { 230 } else { 22 }
+        } else if matches!(edge_kind, EdgeKind::Symlink | EdgeKind::FfiBinding) {
+            195
         } else {
             115
         };
-        let base_col = if active && state.radial_hovered.is_some() {
-            palette.accent
-        } else {
-            palette.crate_color
+        let base_col = match edge_kind {
+            EdgeKind::Symlink => palette.symlink_color,
+            EdgeKind::FfiBinding => palette.var_color,
+            _ if active && state.radial_hovered.is_some() => palette.accent,
+            _ => palette.crate_color,
         };
         let col = Color32::from_rgba_unmultiplied(base_col.r(), base_col.g(), base_col.b(), alpha);
         let pts: Vec<Pos2> = (0..=18)
