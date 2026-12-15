@@ -11,7 +11,7 @@ use crate::graph::{EdgeKind, GraphAudit, NodeKind, ProjectGraph};
 use crate::parser::{SourceLanguage, SymbolKind};
 use crate::theme::ThemePalette;
 use crate::ui::components::{badge_pill, section_kicker};
-use crate::ui::graph_canvas::{CanvasAction, CanvasCamera};
+use crate::ui::graph_canvas::{CanvasAction, CanvasCamera, PrBlastState};
 use crate::ui::graph_views::{AltViewsState, GraphViewMode};
 
 /// Dispatches all canvas-rendered analytics & flow visualizations.
@@ -25,6 +25,7 @@ pub fn show_canvas_analytics_view(
     camera: &mut CanvasCamera,
     selected_node: &mut Option<usize>,
     state: &mut AltViewsState,
+    pr_blast: &PrBlastState,
     git_heatmap: &HashMap<String, FileDiffStats>,
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {
@@ -39,6 +40,7 @@ pub fn show_canvas_analytics_view(
             graph,
             camera,
             selected_node,
+            pr_blast,
             git_heatmap,
             palette,
         ),
@@ -345,6 +347,7 @@ fn show_sankey_flow_view(
 // 2. PR / Diff Change-Impact Graph
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn show_pr_diff_impact_view(
     ui: &mut Ui,
     rect: Rect,
@@ -352,6 +355,7 @@ fn show_pr_diff_impact_view(
     graph: &ProjectGraph,
     camera: &mut CanvasCamera,
     selected_node: &mut Option<usize>,
+    pr_blast: &PrBlastState,
     git_heatmap: &HashMap<String, FileDiffStats>,
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {
@@ -360,23 +364,31 @@ fn show_pr_diff_impact_view(
     }
     let painter = ui.painter_at(rect);
 
-    let changed_ids: Vec<usize> = graph
-        .nodes
-        .iter()
-        .filter(|n| {
-            git_heatmap
-                .get(&n.rel_path)
-                .is_some_and(|s| s.status != GitFileStatus::Unchanged)
-        })
-        .map(|n| n.id)
-        .take(24)
-        .collect();
+    let using_pr = pr_blast.active && !pr_blast.pr_changed_nodes.is_empty();
+    let changed_ids: Vec<usize> = if using_pr {
+        let mut ids: Vec<usize> = pr_blast.pr_changed_nodes.iter().copied().collect();
+        ids.sort_by(|&a, &b| graph.nodes[a].rel_path.cmp(&graph.nodes[b].rel_path));
+        ids.truncate(24);
+        ids
+    } else {
+        graph
+            .nodes
+            .iter()
+            .filter(|n| {
+                git_heatmap
+                    .get(&n.rel_path)
+                    .is_some_and(|s| s.status != GitFileStatus::Unchanged)
+            })
+            .map(|n| n.id)
+            .take(24)
+            .collect()
+    };
 
     if changed_ids.is_empty() {
         draw_empty_banner(
             &painter,
             rect,
-            "Working tree has no modified files. Edit a file or switch branches in Git Heatmap to see PR Change Impact.",
+            "No PR or working-tree diff active. Fetch a PR / Fork PR in Git Operations or edit a file to see PR Change Impact.",
             palette,
         );
         return None;
@@ -402,6 +414,12 @@ fn show_pr_diff_impact_view(
         }
     }
 
+    let mid_title = if using_pr {
+        format!("PR CHANGED — {}", pr_blast.summary.pr_label)
+    } else {
+        "CHANGED FILES (GIT DIFF)".to_owned()
+    };
+
     draw_three_column_flow(
         ui,
         rect,
@@ -409,14 +427,14 @@ fn show_pr_diff_impact_view(
         graph,
         camera,
         selected_node,
-        "AFFECTED CALLERS (1-HOP)",
+        "AFFECTED BASE CALLERS (1-HOP)",
         &callers,
-        "CHANGED FILES (GIT DIFF)",
+        &mid_title,
         &changed_ids,
-        "DIRECT DEPENDENCIES (1-HOP)",
+        "DIRECT BASE DEPENDENCIES",
         &callees,
         palette.crate_color,
-        palette.warning,
+        palette.pr_changed,
         palette.fn_color,
         palette,
     )

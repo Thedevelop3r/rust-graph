@@ -12,7 +12,7 @@ use crate::git::{FileDiffStats, GitFileStatus};
 use crate::graph::{EdgeKind, NodeKind, ProjectGraph};
 use crate::parser::SymbolKind;
 use crate::theme::ThemePalette;
-use crate::ui::graph_canvas::{CanvasAction, CanvasCamera};
+use crate::ui::graph_canvas::{CanvasAction, CanvasCamera, PrBlastState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphViewMode {
@@ -194,6 +194,7 @@ pub fn show_alt_graph_view(
     camera: &mut CanvasCamera,
     selected_node: &mut Option<usize>,
     state: &mut AltViewsState,
+    pr_blast: &PrBlastState,
     git_heatmap: &HashMap<String, FileDiffStats>,
     _settings: &AppSettings,
     palette: &ThemePalette,
@@ -235,6 +236,7 @@ pub fn show_alt_graph_view(
             graph,
             selected_node,
             state,
+            pr_blast,
             git_heatmap,
             palette,
         ),
@@ -283,6 +285,7 @@ pub fn show_alt_graph_view(
             camera,
             selected_node,
             state,
+            pr_blast,
             git_heatmap,
             palette,
         ),
@@ -1015,6 +1018,7 @@ fn show_treemap_view(
     graph: &ProjectGraph,
     selected_node: &mut Option<usize>,
     state: &mut AltViewsState,
+    pr_blast: &PrBlastState,
     git_heatmap: &HashMap<String, FileDiffStats>,
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {

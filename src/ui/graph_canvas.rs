@@ -620,6 +620,7 @@ pub fn show_graph_canvas(
             camera,
             selected_node,
             &mut overlays.alt_views,
+            &overlays.pr_blast,
             git_heatmap,
             settings,
             palette,
