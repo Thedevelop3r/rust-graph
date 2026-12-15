@@ -13,13 +13,13 @@ use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
 use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState};
 use crate::export::{ExportOptions, export_diagram_to_file_with_palette};
 use crate::git::{
-    FileDiffStats, PrDiffSummary, checkout_branch, compute_diff_rows, compute_pr_diff_against_base,
-    create_and_checkout_branch, current_branch, delete_local_branch, detect_base_ref,
-    fetch_and_checkout_pr, git_fetch_all, git_pull_current, git_stage_all_and_commit,
-    git_stash_pop, git_stash_push, is_git_repo, list_branches, list_remote_branches, list_remotes,
-    load_commit_changed_files, load_commit_patch, load_file_at_commit, load_file_blame,
-    load_file_history, load_git_heatmap, load_git_heatmap_against, load_repo_history,
-    working_tree_changes,
+    BlameLine, CommitFileChange, DiffRow, FileDiffStats, GitCommit, PrDiffSummary, checkout_branch,
+    compute_diff_rows, compute_pr_diff_against_base, create_and_checkout_branch, current_branch,
+    delete_local_branch, detect_base_ref, fetch_and_checkout_pr, git_fetch_all, git_pull_current,
+    git_stage_all_and_commit, git_stash_pop, git_stash_push, is_git_repo, list_branches,
+    list_remote_branches, list_remotes, load_commit_changed_files, load_commit_patch,
+    load_file_at_commit, load_file_blame, load_file_history, load_git_heatmap,
+    load_git_heatmap_against, load_repo_history, working_tree_changes,
 };
 use crate::graph::analysis::{compute_audit, compute_blast_radius};
 use crate::graph::{GraphAudit, ProjectGraph, apply_layout, build_project_graph};
@@ -118,6 +118,35 @@ struct ParseJobResult {
     git_heatmap: HashMap<String, FileDiffStats>,
 }
 
+enum GitViewJobResult {
+    Blame {
+        epoch: u64,
+        path: PathBuf,
+        blame: HashMap<usize, BlameLine>,
+    },
+    History {
+        epoch: u64,
+        scope: GitHistoryScope,
+        file_rel: Option<String>,
+        is_git: bool,
+        commits: Vec<GitCommit>,
+    },
+    CommitDiff {
+        epoch: u64,
+        scope: GitHistoryScope,
+        changed_files: Option<Vec<CommitFileChange>>,
+        selected_commit_file: Option<String>,
+        commit_patch: String,
+        old_content: String,
+        new_content: String,
+        diff_rows: Vec<DiffRow>,
+    },
+    Heatmap {
+        epoch: u64,
+        heatmap: HashMap<String, FileDiffStats>,
+    },
+}
+
 struct GitOpJobResult {
     epoch: u64,
     ok: bool,
@@ -209,6 +238,8 @@ pub struct RustGraphApp {
     cargo_rx: Receiver<(u64, CargoRunResult)>,
     git_op_tx: Sender<GitOpJobResult>,
     git_op_rx: Receiver<GitOpJobResult>,
+    git_view_tx: Sender<GitViewJobResult>,
+    git_view_rx: Receiver<GitViewJobResult>,
     watcher_tx: Sender<Vec<PathBuf>>,
     watcher_rx: Receiver<Vec<PathBuf>>,
     _watcher: Option<ProjectWatcher>,
@@ -229,6 +260,7 @@ impl RustGraphApp {
         let (parse_tx, parse_rx) = unbounded();
         let (cargo_tx, cargo_rx) = unbounded();
         let (git_op_tx, git_op_rx) = unbounded();
+        let (git_view_tx, git_view_rx) = unbounded();
         let (watcher_tx, watcher_rx) = unbounded();
 
         Self {
@@ -298,6 +330,8 @@ impl RustGraphApp {
             cargo_rx,
             git_op_tx,
             git_op_rx,
+            git_view_tx,
+            git_view_rx,
             watcher_tx,
             watcher_rx,
             _watcher: None,
@@ -628,6 +662,65 @@ impl RustGraphApp {
             ctx.request_repaint();
         }
 
+        while let Ok(res) = self.git_view_rx.try_recv() {
+            match res {
+                GitViewJobResult::Blame { epoch, path, blame } => {
+                    if epoch == self.workspace_epoch
+                        && let Some(tab) = self.editor_tabs.iter_mut().find(|t| t.path == path)
+                    {
+                        tab.blame = blame;
+                    }
+                }
+                GitViewJobResult::History {
+                    epoch,
+                    scope,
+                    file_rel,
+                    is_git,
+                    commits,
+                } => {
+                    if epoch == self.workspace_epoch {
+                        self.git_history.is_git_repo = is_git;
+                        self.git_history.scope = scope;
+                        self.git_history.file_rel = file_rel;
+                        self.git_history.commits = commits;
+                        self.git_history.selected_idx = 0;
+                        self.git_history.confirm_restore = false;
+                        self.git_history.loaded_once = true;
+                        self.load_git_diff_for_selected();
+                    }
+                }
+                GitViewJobResult::CommitDiff {
+                    epoch,
+                    scope,
+                    changed_files,
+                    selected_commit_file,
+                    commit_patch,
+                    old_content,
+                    new_content,
+                    diff_rows,
+                } => {
+                    if epoch == self.workspace_epoch && self.git_history.scope == scope {
+                        if let Some(files) = changed_files {
+                            self.git_history.changed_files = files;
+                        }
+                        if selected_commit_file.is_some() || scope == GitHistoryScope::RepoLog {
+                            self.git_history.selected_commit_file = selected_commit_file;
+                        }
+                        self.git_history.commit_patch = commit_patch;
+                        self.git_history.old_content = old_content;
+                        self.git_history.new_content = new_content;
+                        self.git_history.diff_rows = diff_rows;
+                    }
+                }
+                GitViewJobResult::Heatmap { epoch, heatmap } => {
+                    if epoch == self.workspace_epoch {
+                        self.git_heatmap = heatmap;
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+
         while let Ok(changed_paths) = self.watcher_rx.try_recv() {
             // Notify open editor tabs of external changes (normalize CRLF/LF before comparing)
             for tab in &mut self.editor_tabs {
@@ -683,11 +776,21 @@ impl RustGraphApp {
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"));
 
-        let blame = if let Some(g) = &self.graph {
-            load_file_blame(&g.root, &rel_path)
-        } else {
-            HashMap::new()
-        };
+        // Load Git blame asynchronously so opening files in large repos never stalls the UI thread
+        if let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) {
+            let tx = self.git_view_tx.clone();
+            let epoch = self.workspace_epoch;
+            let file_path = path.to_path_buf();
+            let rel_clone = rel_path.clone();
+            thread::spawn(move || {
+                let blame = load_file_blame(&root, &rel_clone);
+                let _ = tx.send(GitViewJobResult::Blame {
+                    epoch,
+                    path: file_path,
+                    blame,
+                });
+            });
+        }
 
         self.editor_tabs.push(EditorTab {
             path: path.to_path_buf(),
@@ -697,7 +800,7 @@ impl RustGraphApp {
             uses_crlf,
             cursor_line: line.max(1),
             external_change_detected: false,
-            blame,
+            blame: HashMap::new(),
         });
         self.active_editor_idx = self.editor_tabs.len() - 1;
         self.active_tab = MainTab::Code;
@@ -707,28 +810,52 @@ impl RustGraphApp {
         let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
             return;
         };
-        self.git_history.is_git_repo = is_git_repo(&root);
         self.git_history.scope = GitHistoryScope::RepoLog;
-        self.git_history.commits = load_repo_history(&root, 80);
-        self.git_history.selected_idx = 0;
-        self.git_history.confirm_restore = false;
         self.git_history.loaded_once = true;
-        self.load_git_diff_for_selected();
+        let tx = self.git_view_tx.clone();
+        let epoch = self.workspace_epoch;
+        thread::spawn(move || {
+            let is_git = is_git_repo(&root);
+            let commits = if is_git {
+                load_repo_history(&root, 80)
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(GitViewJobResult::History {
+                epoch,
+                scope: GitHistoryScope::RepoLog,
+                file_rel: None,
+                is_git,
+                commits,
+            });
+        });
     }
 
     fn open_git_history_for(&mut self, rel_path: String) {
         let Some(root) = self.graph.as_ref().map(|g| g.root.clone()) else {
             return;
         };
-        self.git_history.is_git_repo = is_git_repo(&root);
         self.git_history.scope = GitHistoryScope::SingleFile;
         self.git_history.file_rel = Some(rel_path.clone());
-        self.git_history.commits = load_file_history(&root, &rel_path, 80);
-        self.git_history.selected_idx = 0;
-        self.git_history.confirm_restore = false;
         self.git_history.loaded_once = true;
-        self.load_git_diff_for_selected();
         self.active_tab = MainTab::GitHistory;
+        let tx = self.git_view_tx.clone();
+        let epoch = self.workspace_epoch;
+        thread::spawn(move || {
+            let is_git = is_git_repo(&root);
+            let commits = if is_git {
+                load_file_history(&root, &rel_path, 80)
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(GitViewJobResult::History {
+                epoch,
+                scope: GitHistoryScope::SingleFile,
+                file_rel: Some(rel_path),
+                is_git,
+                commits,
+            });
+        });
     }
 
     fn load_git_diff_for_selected(&mut self) {
@@ -746,63 +873,71 @@ impl RustGraphApp {
             .selected_idx
             .min(self.git_history.commits.len() - 1);
         let cur_oid = self.git_history.commits[idx].oid.clone();
+        let prev_oid = self.git_history.commits.get(idx + 1).map(|c| c.oid.clone());
+        let scope = self.git_history.scope;
+        let preferred_commit_file = self.git_history.selected_commit_file.clone();
+        let single_file_rel = self.git_history.file_rel.clone();
+        let tx = self.git_view_tx.clone();
+        let epoch = self.workspace_epoch;
 
-        match self.git_history.scope {
+        thread::spawn(move || match scope {
             GitHistoryScope::RepoLog => {
-                self.git_history.changed_files = load_commit_changed_files(&root, &cur_oid);
-                self.git_history.commit_patch = load_commit_patch(&root, &cur_oid);
-                let target_file = self
-                    .git_history
-                    .selected_commit_file
+                let changed_files = load_commit_changed_files(&root, &cur_oid);
+                let commit_patch = load_commit_patch(&root, &cur_oid);
+                let target_file = preferred_commit_file
                     .as_ref()
-                    .filter(|f| {
-                        self.git_history
-                            .changed_files
-                            .iter()
-                            .any(|cf| &cf.path == *f)
-                    })
+                    .filter(|f| changed_files.iter().any(|cf| &cf.path == *f))
                     .cloned()
                     .or_else(|| {
-                        self.git_history
-                            .changed_files
+                        changed_files
                             .iter()
                             .find(|cf| cf.path.ends_with(".rs"))
-                            .or_else(|| self.git_history.changed_files.first())
+                            .or_else(|| changed_files.first())
                             .map(|cf| cf.path.clone())
                     });
-                self.git_history.selected_commit_file = target_file.clone();
-                if let Some(rel) = target_file {
+                let (old_content, new_content, diff_rows) = if let Some(ref rel) = target_file {
                     let parent_spec = format!("{cur_oid}~1");
-                    let new_content =
-                        load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
-                    let old_content =
-                        load_file_at_commit(&root, &parent_spec, &rel).unwrap_or_default();
-                    self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
-                    self.git_history.old_content = old_content;
-                    self.git_history.new_content = new_content;
+                    let new_c = load_file_at_commit(&root, &cur_oid, rel).unwrap_or_default();
+                    let old_c = load_file_at_commit(&root, &parent_spec, rel).unwrap_or_default();
+                    let rows = compute_diff_rows(&old_c, &new_c);
+                    (old_c, new_c, rows)
                 } else {
-                    self.git_history.diff_rows.clear();
-                    self.git_history.old_content.clear();
-                    self.git_history.new_content.clear();
-                }
+                    (String::new(), String::new(), Vec::new())
+                };
+                let _ = tx.send(GitViewJobResult::CommitDiff {
+                    epoch,
+                    scope,
+                    changed_files: Some(changed_files),
+                    selected_commit_file: target_file,
+                    commit_patch,
+                    old_content,
+                    new_content,
+                    diff_rows,
+                });
             }
             GitHistoryScope::SingleFile => {
-                let Some(rel) = self.git_history.file_rel.clone() else {
+                let Some(rel) = single_file_rel else {
                     return;
                 };
                 let new_content = load_file_at_commit(&root, &cur_oid, &rel).unwrap_or_default();
-                let old_content = if idx + 1 < self.git_history.commits.len() {
-                    let prev_oid = &self.git_history.commits[idx + 1].oid;
-                    load_file_at_commit(&root, prev_oid, &rel).unwrap_or_default()
+                let old_content = if let Some(ref poid) = prev_oid {
+                    load_file_at_commit(&root, poid, &rel).unwrap_or_default()
                 } else {
                     String::new()
                 };
-                self.git_history.diff_rows = compute_diff_rows(&old_content, &new_content);
-                self.git_history.old_content = old_content;
-                self.git_history.new_content = new_content;
-                self.git_history.commit_patch.clear();
+                let diff_rows = compute_diff_rows(&old_content, &new_content);
+                let _ = tx.send(GitViewJobResult::CommitDiff {
+                    epoch,
+                    scope,
+                    changed_files: None,
+                    selected_commit_file: Some(rel),
+                    commit_patch: String::new(),
+                    old_content,
+                    new_content,
+                    diff_rows,
+                });
             }
-        }
+        });
     }
 
     fn launch_ide_by_id(&mut self, ide_id: &str, path: &Path, line: usize) {
@@ -2686,10 +2821,14 @@ impl RustGraphApp {
                                 );
                             });
                         if changed_base {
-                            self.git_heatmap = load_git_heatmap_against(
-                                &graph.root,
-                                self.heatmap_base_ref.as_deref(),
-                            );
+                            let root = graph.root.clone();
+                            let base_ref = self.heatmap_base_ref.clone();
+                            let tx = self.git_view_tx.clone();
+                            let epoch = self.workspace_epoch;
+                            thread::spawn(move || {
+                                let heatmap = load_git_heatmap_against(&root, base_ref.as_deref());
+                                let _ = tx.send(GitViewJobResult::Heatmap { epoch, heatmap });
+                            });
                         }
                         ui.add_space(10.0);
                     }
