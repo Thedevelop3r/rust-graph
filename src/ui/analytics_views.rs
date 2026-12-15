@@ -966,11 +966,14 @@ fn show_dep_matrix_view(
                 } else {
                     palette.accent
                 };
-                Color32::from_rgba_unmultiplied(
-                    base.r(),
-                    base.g(),
-                    base.b(),
-                    (65.0 + t * 185.0) as u8,
+                let alpha = (65.0 + t * 185.0) / 255.0;
+                let blend = |fg: u8, bg_c: u8| {
+                    (fg as f32 * alpha + bg_c as f32 * (1.0 - alpha)).round() as u8
+                };
+                Color32::from_rgb(
+                    blend(base.r(), palette.panel_bg.r()),
+                    blend(base.g(), palette.panel_bg.g()),
+                    blend(base.b(), palette.panel_bg.b()),
                 )
             } else if is_hov_cross {
                 palette.accent_soft
