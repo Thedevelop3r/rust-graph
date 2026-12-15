@@ -13,9 +13,6 @@ use crate::graph::{BlastRadius, EdgeKind, GraphAudit, NodeKind, ProjectGraph};
 use crate::theme::ThemePalette;
 use crate::ui::graph_views::{AltViewsState, GraphViewMode, show_alt_graph_view};
 
-const PR_ORANGE: Color32 = Color32::from_rgb(249, 115, 22);
-const SYMLINK_CYAN: Color32 = Color32::from_rgb(6, 182, 212);
-
 #[derive(Debug, Clone, Default)]
 pub struct IncrementalExplorerState {
     pub active: bool,
@@ -809,11 +806,11 @@ pub fn show_graph_canvas(
             EdgeKind::Call => palette.fn_color,
             EdgeKind::TraitImpl => palette.trait_color,
             EdgeKind::FfiBinding => palette.var_color,
-            EdgeKind::Symlink => SYMLINK_CYAN,
-            EdgeKind::PrDiff => PR_ORANGE,
+            EdgeKind::Symlink => palette.symlink_color,
+            EdgeKind::PrDiff => palette.pr_changed,
         };
         if is_pr_direct_edge && edge.kind != EdgeKind::Symlink {
-            color = PR_ORANGE;
+            color = palette.pr_changed;
             alpha = 0.92;
         }
         if edge.kind == EdgeKind::Symlink {
@@ -872,7 +869,7 @@ pub fn show_graph_canvas(
             painter.rect_stroke(
                 pill,
                 CornerRadius::same(4),
-                Stroke::new(1.0_f32, SYMLINK_CYAN),
+                Stroke::new(1.0_f32, palette.symlink_color),
                 StrokeKind::Inside,
             );
             painter.text(
@@ -880,7 +877,7 @@ pub fn show_graph_canvas(
                 Align2::CENTER_CENTER,
                 "SYMLINK",
                 FontId::new((8.5 * camera.zoom).clamp(6.0, 12.0), FontFamily::Monospace),
-                SYMLINK_CYAN,
+                palette.symlink_color,
             );
         }
     }
@@ -945,13 +942,17 @@ pub fn show_graph_canvas(
         let is_symlink_node = node.symlink_target.is_some();
 
         if is_pr_changed {
-            border_color = PR_ORANGE;
+            border_color = palette.pr_changed;
         } else if is_symlink_node {
-            border_color = SYMLINK_CYAN;
+            border_color = palette.symlink_color;
         }
 
         if is_selected || (is_hovered && !dimmed) {
-            border_color = if is_pr_changed { PR_ORANGE } else { palette.accent };
+            border_color = if is_pr_changed {
+                palette.pr_changed
+            } else {
+                palette.accent
+            };
         }
 
         let card_bg = if dimmed {
@@ -962,11 +963,7 @@ pub fn show_graph_canvas(
                 105,
             )
         } else if is_pr_changed {
-            if palette.is_dark {
-                Color32::from_rgb(54, 30, 14)
-            } else {
-                Color32::from_rgb(255, 243, 232)
-            }
+            palette.pr_card_bg()
         } else {
             palette.card_bg
         };
@@ -1017,11 +1014,7 @@ pub fn show_graph_canvas(
         let header_bg = if dimmed {
             card_bg
         } else if is_pr_changed {
-            if palette.is_dark {
-                Color32::from_rgb(104, 46, 12)
-            } else {
-                Color32::from_rgb(254, 215, 170)
-            }
+            palette.pr_header_bg()
         } else if node.kind == NodeKind::Entry {
             Color32::from_rgba_unmultiplied(
                 palette.entry_color.r(),
@@ -1047,7 +1040,14 @@ pub fn show_graph_canvas(
                 Pos2::new(nrect.min.x, header_rect.max.y),
                 Pos2::new(nrect.max.x, header_rect.max.y),
             ],
-            Stroke::new(1.0_f32, if is_pr_changed { PR_ORANGE } else { palette.border }),
+            Stroke::new(
+                1.0_f32,
+                if is_pr_changed {
+                    palette.pr_changed
+                } else {
+                    palette.border
+                },
+            ),
         );
 
         // Card border
@@ -1072,7 +1072,11 @@ pub fn show_graph_canvas(
         if !dimmed {
             let in_port = Pos2::new(nrect.min.x, nrect.center().y);
             let out_port = Pos2::new(nrect.max.x, nrect.center().y);
-            let port_fill = if is_pr_changed { PR_ORANGE } else { palette.panel_bg };
+            let port_fill = if is_pr_changed {
+                palette.pr_changed
+            } else {
+                palette.panel_bg
+            };
             let port_stroke = if is_pr_changed {
                 Stroke::new(1.6_f32, palette.text_primary)
             } else {
@@ -1138,9 +1142,9 @@ pub fn show_graph_canvas(
                 Vec2::new(badge_w, badge_h),
             );
             let badge_bg = if is_pr_changed {
-                PR_ORANGE
+                palette.pr_changed
             } else if is_symlink_node {
-                SYMLINK_CYAN
+                palette.symlink_color
             } else {
                 match node.kind {
                     NodeKind::Entry => palette.entry_color,
@@ -1204,9 +1208,9 @@ pub fn show_graph_canvas(
                 sub_text,
                 body_font.clone(),
                 if is_symlink_node {
-                    SYMLINK_CYAN
+                    palette.symlink_color
                 } else if is_pr_changed {
-                    PR_ORANGE
+                    palette.pr_changed
                 } else {
                     muted_col
                 },
@@ -1337,13 +1341,13 @@ pub fn show_graph_canvas(
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
                     .fill(palette.elevated_bg)
-                    .stroke(Stroke::new(1.5_f32, PR_ORANGE))
+                    .stroke(Stroke::new(1.5_f32, palette.pr_changed))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             egui::Frame::new()
-                                .fill(PR_ORANGE)
+                                .fill(palette.pr_changed)
                                 .corner_radius(CornerRadius::same(4))
                                 .inner_margin(egui::Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
@@ -1351,7 +1355,7 @@ pub fn show_graph_canvas(
                                         egui::RichText::new(kind_tag)
                                             .size(10.0)
                                             .strong()
-                                            .color(crate::theme::contrast_on(PR_ORANGE)),
+                                            .color(crate::theme::contrast_on(palette.pr_changed)),
                                     );
                                 });
                             let merge_base_tip = format!("Merge-base: {}", pb.summary.merge_base);
@@ -1368,7 +1372,7 @@ pub fn show_graph_canvas(
                                 egui::RichText::new(format!("{pr_count} PR Changed"))
                                     .size(11.0)
                                     .strong()
-                                    .color(PR_ORANGE),
+                                    .color(palette.pr_changed),
                             );
                             ui.label(
                                 egui::RichText::new(format!("•  {base_count} Base Affected"))
@@ -1385,7 +1389,7 @@ pub fn show_graph_canvas(
                                     egui::RichText::new(format!("•  {symlink_count} Symlink(s)"))
                                         .size(11.0)
                                         .strong()
-                                        .color(SYMLINK_CYAN),
+                                        .color(palette.symlink_color),
                                 );
                             }
                             ui.separator();

@@ -85,6 +85,14 @@ pub struct SyntaxColors {
     pub attribute: Color32,
 }
 
+fn default_pr_changed() -> Color32 {
+    Color32::from_rgb(249, 115, 22)
+}
+
+fn default_symlink_color() -> Color32 {
+    Color32::from_rgb(6, 182, 212)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct ThemePalette {
@@ -149,6 +157,10 @@ pub struct ThemePalette {
     pub diff_del_bg: Color32,
     #[serde(with = "hex_color")]
     pub diff_mod_bg: Color32,
+    #[serde(default = "default_pr_changed", with = "hex_color")]
+    pub pr_changed: Color32,
+    #[serde(default = "default_symlink_color", with = "hex_color")]
+    pub symlink_color: Color32,
 
     pub syntax: SyntaxColors,
 }
@@ -162,6 +174,26 @@ pub struct CustomTheme {
 impl ThemePalette {
     pub fn on_accent(&self) -> Color32 {
         contrast_on(self.accent)
+    }
+
+    pub fn pr_card_bg(&self) -> Color32 {
+        let mix = |a: u8, b: u8, t: f32| (a as f32 * (1.0 - t) + b as f32 * t).round() as u8;
+        let t = if self.is_dark { 0.16 } else { 0.10 };
+        Color32::from_rgb(
+            mix(self.card_bg.r(), self.pr_changed.r(), t),
+            mix(self.card_bg.g(), self.pr_changed.g(), t),
+            mix(self.card_bg.b(), self.pr_changed.b(), t),
+        )
+    }
+
+    pub fn pr_header_bg(&self) -> Color32 {
+        let mix = |a: u8, b: u8, t: f32| (a as f32 * (1.0 - t) + b as f32 * t).round() as u8;
+        let t = if self.is_dark { 0.34 } else { 0.24 };
+        Color32::from_rgb(
+            mix(self.card_header_bg.r(), self.pr_changed.r(), t),
+            mix(self.card_header_bg.g(), self.pr_changed.g(), t),
+            mix(self.card_header_bg.b(), self.pr_changed.b(), t),
+        )
     }
 
     pub fn for_mode(mode: ThemeMode) -> Self {
@@ -223,6 +255,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(34, 197, 94, 32),
             diff_del_bg: Color32::from_rgba_unmultiplied(239, 68, 68, 36),
             diff_mod_bg: Color32::from_rgba_unmultiplied(245, 158, 11, 30),
+            pr_changed: default_pr_changed(),
+            symlink_color: default_symlink_color(),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(230, 237, 243),
@@ -273,6 +307,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(34, 197, 94, 34),
             diff_del_bg: Color32::from_rgba_unmultiplied(239, 68, 68, 32),
             diff_mod_bg: Color32::from_rgba_unmultiplied(245, 158, 11, 30),
+            pr_changed: default_pr_changed(),
+            symlink_color: default_symlink_color(),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(15, 23, 42),
@@ -324,6 +360,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(0, 255, 159, 30),
             diff_del_bg: Color32::from_rgba_unmultiplied(255, 51, 102, 36),
             diff_mod_bg: Color32::from_rgba_unmultiplied(255, 200, 0, 28),
+            pr_changed: Color32::from_rgb(255, 128, 32),
+            symlink_color: Color32::from_rgb(0, 232, 255),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(228, 248, 255),
@@ -375,6 +413,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(0, 168, 112, 30),
             diff_del_bg: Color32::from_rgba_unmultiplied(218, 28, 78, 28),
             diff_mod_bg: Color32::from_rgba_unmultiplied(198, 128, 0, 28),
+            pr_changed: Color32::from_rgb(234, 88, 12),
+            symlink_color: Color32::from_rgb(2, 132, 199),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(12, 24, 42),
@@ -426,6 +466,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(52, 211, 153, 30),
             diff_del_bg: Color32::from_rgba_unmultiplied(251, 113, 133, 36),
             diff_mod_bg: Color32::from_rgba_unmultiplied(251, 191, 36, 30),
+            pr_changed: Color32::from_rgb(249, 115, 22),
+            symlink_color: Color32::from_rgb(34, 211, 238),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(236, 238, 255),
@@ -477,6 +519,8 @@ impl ThemePalette {
             diff_add_bg: Color32::from_rgba_unmultiplied(18, 152, 104, 30),
             diff_del_bg: Color32::from_rgba_unmultiplied(216, 42, 76, 30),
             diff_mod_bg: Color32::from_rgba_unmultiplied(202, 122, 10, 28),
+            pr_changed: Color32::from_rgb(234, 88, 12),
+            symlink_color: Color32::from_rgb(8, 145, 178),
 
             syntax: SyntaxColors {
                 plain: Color32::from_rgb(22, 20, 48),

@@ -734,7 +734,7 @@ pub fn show_git_ops_modal(
                                 egui::Label::new(
                                     RichText::new(msg)
                                         .font(FontId::new(11.0, FontFamily::Monospace))
-                                        .color(if *ok { Color32::from_rgb(134, 239, 172) } else { col }),
+                                        .color(if *ok { palette.success } else { col }),
                                 )
                                 .wrap(),
                             );
