@@ -700,6 +700,130 @@ pub fn show_git_history_view(
                         }
 
                         let code_sz = settings.code_font_size;
+                        let exact_row_h = ui.fonts(|f| {
+                            f.row_height(&FontId::new(code_sz, FontFamily::Monospace))
+                        });
+
+                        // Virtualize Unified & Side-by-Side diffs via `show_rows` (O(visible) widgets)
+                        if !visible_rows.is_empty()
+                            && !settings.word_wrap
+                            && settings.default_diff_mode == DiffViewMode::SideBySide
+                        {
+                            let half = (right_w * 0.48 - 6.0).max(160.0);
+                            scroll.show_rows(ui, exact_row_h + 2.0, visible_rows.len(), |ui, range| {
+                                for (_, row) in &visible_rows[range] {
+                                    let (bg_l, bg_r) = match row.kind {
+                                        DiffRowKind::Equal => {
+                                            (Color32::TRANSPARENT, Color32::TRANSPARENT)
+                                        }
+                                        DiffRowKind::Deleted => {
+                                            (palette.diff_del_bg, Color32::TRANSPARENT)
+                                        }
+                                        DiffRowKind::Added => {
+                                            (Color32::TRANSPARENT, palette.diff_add_bg)
+                                        }
+                                        DiffRowKind::Modified => {
+                                            (palette.diff_del_bg, palette.diff_add_bg)
+                                        }
+                                    };
+                                    ui.horizontal(|ui| {
+                                        Frame::new().fill(bg_l).show(ui, |ui| {
+                                            ui.set_min_width(half);
+                                            ui.set_max_width(half);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "{:>4}  {}",
+                                                        fmt_opt(row.old_line),
+                                                        row.old_text
+                                                    ))
+                                                    .font(FontId::new(code_sz, FontFamily::Monospace)),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                        Frame::new().fill(bg_r).show(ui, |ui| {
+                                            ui.set_min_width(half);
+                                            ui.set_max_width(half);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "{:>4}  {}",
+                                                        fmt_opt(row.new_line),
+                                                        row.new_text
+                                                    ))
+                                                    .font(FontId::new(code_sz, FontFamily::Monospace)),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+                                }
+                            });
+                        } else if !visible_rows.is_empty()
+                            && !settings.word_wrap
+                            && settings.default_diff_mode == DiffViewMode::Unified
+                        {
+                            // Pre-flatten Unified entries so Modified rows map cleanly to 2 fixed-height rows
+                            let mut flat: Vec<(Color32, Color32, String)> =
+                                Vec::with_capacity(visible_rows.len());
+                            for (_, row) in &visible_rows {
+                                match row.kind {
+                                    DiffRowKind::Equal => flat.push((
+                                        Color32::TRANSPARENT,
+                                        palette.text_secondary,
+                                        format!(
+                                            "{:>4} {:>4}   {}",
+                                            fmt_opt(row.old_line),
+                                            fmt_opt(row.new_line),
+                                            row.new_text
+                                        ),
+                                    )),
+                                    DiffRowKind::Deleted => flat.push((
+                                        palette.diff_del_bg,
+                                        palette.error,
+                                        format!("{:>4}      - {}", fmt_opt(row.old_line), row.old_text),
+                                    )),
+                                    DiffRowKind::Modified => {
+                                        flat.push((
+                                            palette.diff_del_bg,
+                                            palette.error,
+                                            format!(
+                                                "{:>4}      - {}",
+                                                fmt_opt(row.old_line),
+                                                row.old_text
+                                            ),
+                                        ));
+                                        flat.push((
+                                            palette.diff_add_bg,
+                                            palette.success,
+                                            format!(
+                                                "     {:>4} + {}",
+                                                fmt_opt(row.new_line),
+                                                row.new_text
+                                            ),
+                                        ));
+                                    }
+                                    DiffRowKind::Added => flat.push((
+                                        palette.diff_add_bg,
+                                        palette.success,
+                                        format!("     {:>4} + {}", fmt_opt(row.new_line), row.new_text),
+                                    )),
+                                }
+                            }
+                            scroll.show_rows(ui, exact_row_h + 2.0, flat.len(), |ui, range| {
+                                for (bg, fg, text) in &flat[range] {
+                                    Frame::new().fill(*bg).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(text)
+                                                .font(FontId::new(code_sz, FontFamily::Monospace))
+                                                .color(*fg),
+                                        );
+                                    });
+                                }
+                            });
+                        } else {
                         scroll.show(ui, |ui| {
                             if visible_rows.is_empty() && !state.commit_patch.is_empty() {
                                 for line in state.commit_patch.lines().take(500) {
@@ -871,6 +995,7 @@ pub fn show_git_history_view(
                                 }
                             }
                         });
+                        }
                     },
                 );
 
