@@ -7,8 +7,8 @@ use egui::{
 };
 
 use crate::git::{FileDiffStats, GitFileStatus};
-use crate::graph::{GraphAudit, NodeKind, ProjectGraph};
-use crate::parser::SymbolKind;
+use crate::graph::{EdgeKind, GraphAudit, NodeKind, ProjectGraph};
+use crate::parser::{SourceLanguage, SymbolKind};
 use crate::theme::ThemePalette;
 use crate::ui::components::{badge_pill, section_kicker};
 use crate::ui::graph_canvas::{CanvasAction, CanvasCamera};
@@ -2291,16 +2291,30 @@ fn show_dossier_view(
     let inc = graph.incoming_edges(nid);
     let out = graph.outgoing_edges(nid);
     let pub_count = n.symbols.iter().filter(|s| s.is_pub).count();
-    let struct_count = n
+    let type_count = n
         .symbols
         .iter()
-        .filter(|s| matches!(s.kind, SymbolKind::Struct | SymbolKind::Enum))
+        .filter(|s| {
+            matches!(
+                s.kind,
+                SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Trait | SymbolKind::TypeAlias
+            )
+        })
         .count();
     let fn_count = n
         .symbols
         .iter()
         .filter(|s| matches!(s.kind, SymbolKind::Function))
         .count();
+    let ffi_count = inc
+        .iter()
+        .chain(out.iter())
+        .filter(|e| e.kind == EdgeKind::FfiBinding)
+        .count();
+    let is_rust = n.language == SourceLanguage::Rust;
+    let lang_label = n.language.label();
+    let container_kind = if is_rust { "crate" } else { "package" };
+    let unit_kind = if is_rust { "module" } else { "file" };
     let in_cycle = audit.cyclic_nodes.contains(&nid);
     let is_orphan = audit.orphan_nodes.contains(&nid);
     let git_stat = git_heatmap.get(&n.rel_path);
@@ -2312,34 +2326,66 @@ fn show_dossier_view(
                 .fill(palette.canvas_bg)
                 .inner_margin(20.0)
                 .show(ui, |ui| {
-                    section_kicker(ui, "PLAIN-ENGLISH MODULE DOSSIER", palette);
+                    section_kicker(ui, "PLAIN-ENGLISH FILE DOSSIER", palette);
                     ui.add_space(4.0);
                     ui.label(RichText::new(&n.rel_path).size(20.0).strong().color(palette.text_primary));
+                    let subtitle = if is_rust {
+                        format!("{lang_label}  •  crate::{}  •  module {}", n.crate_name, n.module_path)
+                    } else {
+                        format!("{lang_label}  •  package {}  •  {}", n.crate_name, n.module_path)
+                    };
                     ui.label(
-                        RichText::new(format!("crate::{}  •  module {}", n.crate_name, n.module_path))
+                        RichText::new(subtitle)
                             .monospace()
                             .color(palette.text_secondary),
                     );
                     ui.add_space(12.0);
 
-                    // Plain-English narrative card
+                    // Plain-English narrative card tailored to the file's language
                     let role = if n.kind == NodeKind::Entry {
                         "serves as an entry point"
                     } else if inc.len() >= 5 {
                         "acts as a heavily shared core dependency"
                     } else if out.len() >= 5 {
                         "acts as a high-level orchestrator"
-                    } else {
+                    } else if is_rust {
                         "is a focused internal module"
-                    };
-                    let safety_note = if n.unsafe_count > 0 {
-                        format!("Contains {} unsafe block(s) requiring careful review.", n.unsafe_count)
                     } else {
-                        "100% safe Rust (0 unsafe blocks).".to_owned()
+                        "is a focused source file"
                     };
+                    let mut lang_note = match n.language {
+                        SourceLanguage::Rust => {
+                            if n.unsafe_count > 0 {
+                                format!(
+                                    "Contains {} unsafe block(s) requiring careful review.",
+                                    n.unsafe_count
+                                )
+                            } else {
+                                "100% safe Rust (0 unsafe blocks).".to_owned()
+                            }
+                        }
+                        SourceLanguage::C | SourceLanguage::Cpp => {
+                            let is_header = n
+                                .rel_path
+                                .rsplit('.')
+                                .next()
+                                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "h" | "hpp" | "hh" | "hxx"));
+                            if is_header {
+                                format!("Native {lang_label} header file declaring interfaces and symbols.")
+                            } else {
+                                format!("Native {lang_label} implementation file.")
+                            }
+                        }
+                        _ => format!("Written in {lang_label}."),
+                    };
+                    if ffi_count > 0 {
+                        lang_note.push_str(&format!(
+                            " Bridges {ffi_count} cross-language FFI binding edge(s)."
+                        ));
+                    }
                     let narrative = format!(
-                        "This file {role} in crate `{}` ({} LOC). It defines {} types and {} functions ({} public APIs), depends on {} module(s), and is imported by {} caller(s). {}",
-                        n.crate_name, n.loc, struct_count, fn_count, pub_count, out.len(), inc.len(), safety_note
+                        "This {lang_label} file {role} in {container_kind} `{}` ({} LOC). It defines {} types/interfaces and {} functions ({} public/exported), depends on {} {unit_kind}(s), and is imported by {} caller(s). {}",
+                        n.crate_name, n.loc, type_count, fn_count, pub_count, out.len(), inc.len(), lang_note
                     );
                     Frame::new()
                         .fill(palette.panel_bg)
@@ -2351,6 +2397,22 @@ fn show_dossier_view(
                             ui.label(RichText::new(narrative).size(13.5).color(palette.text_primary));
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
+                                badge_pill(
+                                    ui,
+                                    &lang_label.to_ascii_uppercase(),
+                                    palette.accent,
+                                    palette.accent_soft,
+                                    None,
+                                );
+                                if ffi_count > 0 {
+                                    badge_pill(
+                                        ui,
+                                        &format!("FFI BRIDGE ({ffi_count})"),
+                                        palette.warning,
+                                        palette.elevated_bg,
+                                        Some(palette.warning),
+                                    );
+                                }
                                 if in_cycle {
                                     badge_pill(ui, "CIRCULAR DEP", palette.error, palette.elevated_bg, Some(palette.error));
                                 }
@@ -2413,14 +2475,20 @@ fn show_dossier_view(
                                 ui.label(RichText::new("No direct callers.").small().color(palette.text_muted));
                             } else {
                                 for e in inc.iter().take(15) {
-                                    if let Some(cn) = graph.node_by_id(e.from)
-                                        && ui
-                                            .link(RichText::new(&cn.rel_path).monospace().size(11.5))
+                                    if let Some(cn) = graph.node_by_id(e.from) {
+                                        let label = if e.kind == EdgeKind::FfiBinding {
+                                            format!("[FFI] {}", cn.rel_path)
+                                        } else {
+                                            cn.rel_path.clone()
+                                        };
+                                        if ui
+                                            .link(RichText::new(label).monospace().size(11.5))
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
-                                    {
-                                        *selected_node = Some(cn.id);
-                                        action = Some(CanvasAction::SelectNode(cn.id));
+                                        {
+                                            *selected_node = Some(cn.id);
+                                            action = Some(CanvasAction::SelectNode(cn.id));
+                                        }
                                     }
                                 }
                             }
@@ -2429,17 +2497,23 @@ fn show_dossier_view(
                             section_kicker(ui, &format!("DEPENDS ON ({})", out.len()), palette);
                             ui.add_space(4.0);
                             if out.is_empty() {
-                                ui.label(RichText::new("No outgoing module imports.").small().color(palette.text_muted));
+                                ui.label(RichText::new("No outgoing imports or bindings.").small().color(palette.text_muted));
                             } else {
                                 for e in out.iter().take(15) {
-                                    if let Some(tn) = graph.node_by_id(e.to)
-                                        && ui
-                                            .link(RichText::new(&tn.rel_path).monospace().size(11.5))
+                                    if let Some(tn) = graph.node_by_id(e.to) {
+                                        let label = if e.kind == EdgeKind::FfiBinding {
+                                            format!("[FFI] {}", tn.rel_path)
+                                        } else {
+                                            tn.rel_path.clone()
+                                        };
+                                        if ui
+                                            .link(RichText::new(label).monospace().size(11.5))
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
-                                    {
-                                        *selected_node = Some(tn.id);
-                                        action = Some(CanvasAction::SelectNode(tn.id));
+                                        {
+                                            *selected_node = Some(tn.id);
+                                            action = Some(CanvasAction::SelectNode(tn.id));
+                                        }
                                     }
                                 }
                             }
@@ -2466,7 +2540,7 @@ fn show_dossier_view(
 fn folder_bucket(rel_path: &str) -> String {
     let mut parts = rel_path.split('/');
     match (parts.next(), parts.next()) {
-        (Some(a), Some(b)) if b.ends_with(".rs") => a.to_owned(),
+        (Some(a), Some(b)) if b.contains('.') => a.to_owned(),
         (Some(a), Some(b)) => format!("{a}/{b}"),
         (Some(a), None) => a.to_owned(),
         _ => "root".to_owned(),
