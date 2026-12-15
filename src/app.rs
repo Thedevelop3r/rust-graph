@@ -589,8 +589,13 @@ impl RustGraphApp {
                         self.camera.pan = egui::vec2(18.0, 20.0);
                         self.camera.zoom = 0.92;
                         self.needs_initial_fit = false;
+                        let unit_plural = if job.graph.has_rust_cargo {
+                            "crates"
+                        } else {
+                            "packages"
+                        };
                         self.show_toast(format!(
-                            "Loaded {} files ({} crates) — opened in Containers view",
+                            "Loaded {} files ({} {unit_plural}) — opened in Containers view",
                             job.graph.nodes.len(),
                             job.graph.workspace_crate_count()
                         ));
@@ -1345,8 +1350,13 @@ impl RustGraphApp {
                             .enumerate()
                             {
                                 let active = self.active_tab == tab;
-                                let hint = format!("{} (Ctrl+{})", tab.label(), idx + 1);
-                                if nav_tab_button(ui, tab.label(), active, &hint, &self.palette)
+                                let label = if tab == MainTab::Crates && !g.has_rust_cargo {
+                                    "Packages"
+                                } else {
+                                    tab.label()
+                                };
+                                let hint = format!("{label} (Ctrl+{})", idx + 1);
+                                if nav_tab_button(ui, label, active, &hint, &self.palette)
                                     .clicked()
                                 {
                                     self.active_tab = tab;
@@ -1820,15 +1830,20 @@ impl RustGraphApp {
                                 {
                                     self.sidebar_sort_mode = self.sidebar_sort_mode.next();
                                 }
-                                let grp_lbl = if self.sidebar_group_by_crate {
+                                let pkg_word = if graph.has_rust_cargo {
                                     "Crates"
+                                } else {
+                                    "Packages"
+                                };
+                                let grp_lbl = if self.sidebar_group_by_crate {
+                                    pkg_word
                                 } else {
                                     "Folders"
                                 };
                                 if ui
                                     .small_button(grp_lbl)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Toggle grouping between Folders and Crates")
+                                    .on_hover_text(format!("Toggle grouping between Folders and {pkg_word}"))
                                     .clicked()
                                 {
                                     self.sidebar_group_by_crate = !self.sidebar_group_by_crate;
