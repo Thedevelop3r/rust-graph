@@ -391,6 +391,7 @@ pub struct GraphOverlayState {
     pub audit_complexity: bool,
     pub audit_cycles: bool,
     pub audit_orphans: bool,
+    pub show_legend: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1317,6 +1318,7 @@ pub fn show_graph_canvas(
     };
     draw_minimap(ui, &painter, rect, graph, active_subset, camera, card_w, palette);
     draw_zoom_controls(ui, rect, camera, graph, active_subset, settings, palette);
+    draw_canvas_legend(ui, rect, &mut overlays.show_legend, overlays.pr_blast.active, palette);
 
     // Floating PR / Fork-PR Blast-Radius Summary Banner at the top of the canvas
     if overlays.pr_blast.active {
@@ -1596,6 +1598,86 @@ pub fn show_graph_canvas(
         }
 
     action
+}
+
+fn draw_canvas_legend(
+    ui: &mut Ui,
+    rect: Rect,
+    show_legend: &mut bool,
+    pr_active: bool,
+    palette: &ThemePalette,
+) {
+    let expanded = *show_legend || pr_active;
+    egui::Area::new(egui::Id::new("canvas_edge_legend"))
+        .fixed_pos(Pos2::new(rect.min.x + 14.0, rect.max.y - if expanded { 154.0 } else { 36.0 }))
+        .constrain_to(rect)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(palette.elevated_bg)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let toggle_lbl = if expanded { "Legend ▾" } else { "Legend ▸" };
+                        if ui
+                            .small_button(
+                                egui::RichText::new(toggle_lbl)
+                                    .size(10.5)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *show_legend = !*show_legend;
+                        }
+                    });
+                    if expanded {
+                        ui.add_space(3.0);
+                        let items: &[(&str, Color32, bool)] = &[
+                            ("PR Changed / Diff", palette.pr_changed, false),
+                            ("Module / Entry", palette.accent, false),
+                            ("Import / Dependency", palette.crate_color, false),
+                            ("Function Call", palette.fn_color, false),
+                            ("Trait Impl (dashed)", palette.trait_color, true),
+                            ("Rust ↔ C/C++ FFI", palette.var_color, true),
+                            ("Symlink (dashed)", palette.symlink_color, true),
+                        ];
+                        for (label, col, dashed) in items {
+                            ui.horizontal(|ui| {
+                                let (swatch_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(18.0, 10.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter_at(swatch_rect);
+                                let y = swatch_rect.center().y;
+                                if *dashed {
+                                    p.line_segment(
+                                        [Pos2::new(swatch_rect.min.x, y), Pos2::new(swatch_rect.min.x + 6.0, y)],
+                                        Stroke::new(2.0, *col),
+                                    );
+                                    p.line_segment(
+                                        [Pos2::new(swatch_rect.min.x + 10.0, y), Pos2::new(swatch_rect.max.x, y)],
+                                        Stroke::new(2.0, *col),
+                                    );
+                                } else {
+                                    p.line_segment(
+                                        [Pos2::new(swatch_rect.min.x, y), Pos2::new(swatch_rect.max.x, y)],
+                                        Stroke::new(2.2, *col),
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(*label)
+                                        .size(10.0)
+                                        .color(palette.text_secondary),
+                                );
+                            });
+                        }
+                    }
+                });
+        });
 }
 
 fn draw_grid(
