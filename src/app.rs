@@ -2974,7 +2974,53 @@ impl RustGraphApp {
                                     .small()
                                     .color(self.palette.text_secondary),
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                badge_pill(
+                                    ui,
+                                    &node.language.label().to_ascii_uppercase(),
+                                    self.palette.accent,
+                                    self.palette.accent_soft,
+                                    None,
+                                );
+                                if self.overlays.pr_blast.active
+                                    && let Some(st) =
+                                        self.overlays.pr_blast.summary.changed_files.get(&node.rel_path)
+                                {
+                                    badge_pill(
+                                        ui,
+                                        &format!("PR +{} / -{}", st.added, st.deleted),
+                                        crate::theme::contrast_on(self.palette.pr_changed),
+                                        self.palette.pr_changed,
+                                        None,
+                                    );
+                                }
+                                if let Some(ref sym_target) = node.symlink_target {
+                                    badge_pill(
+                                        ui,
+                                        &format!("SYMLINK → {sym_target}"),
+                                        self.palette.symlink_color,
+                                        self.palette.elevated_bg,
+                                        Some(self.palette.symlink_color),
+                                    );
+                                }
+                                let ffi_edges = graph
+                                    .incoming_edges(node.id)
+                                    .into_iter()
+                                    .chain(graph.outgoing_edges(node.id))
+                                    .filter(|e| e.kind == crate::graph::EdgeKind::FfiBinding)
+                                    .count();
+                                if ffi_edges > 0 {
+                                    badge_pill(
+                                        ui,
+                                        &format!("FFI ({ffi_edges})"),
+                                        self.palette.var_color,
+                                        self.palette.elevated_bg,
+                                        Some(self.palette.var_color),
+                                    );
+                                }
+                            });
+                            ui.add_space(6.0);
 
                             // Quick actions
                             ui.horizontal_wrapped(|ui| {
