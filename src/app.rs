@@ -844,6 +844,40 @@ impl RustGraphApp {
         if self.git_ops_modal.running {
             return;
         }
+        let (stash_first, action) = match action {
+            GitOpsAction::StashAndRun(inner) => (true, *inner),
+            GitOpsAction::ForceRun(inner) => (false, *inner),
+            other => {
+                let mutates_head = matches!(
+                    other,
+                    GitOpsAction::CheckoutBranch { .. }
+                        | GitOpsAction::CreateBranch(_)
+                        | GitOpsAction::FetchAndCheckoutPr { .. }
+                        | GitOpsAction::PullCurrent
+                );
+                if mutates_head {
+                    let dirty_tabs = self.editor_tabs.iter().filter(|t| t.is_dirty()).count();
+                    let dirty_wt = self.git_ops_modal.changes.len();
+                    if dirty_wt > 0 || dirty_tabs > 0 {
+                        let mut parts = Vec::new();
+                        if dirty_wt > 0 {
+                            parts.push(format!("{dirty_wt} uncommitted working-tree file(s)"));
+                        }
+                        if dirty_tabs > 0 {
+                            parts.push(format!("{dirty_tabs} unsaved editor tab(s)"));
+                        }
+                        self.git_ops_modal.pending_dirty_reason = format!(
+                            "Checkout guard: {} detected. Stash changes before switching?",
+                            parts.join(" and ")
+                        );
+                        self.git_ops_modal.pending_dirty_action = Some(other);
+                        return;
+                    }
+                }
+                (false, other)
+            }
+        };
+
         let label = match &action {
             GitOpsAction::RefreshMetadata => "Refreshing Git status...".to_owned(),
             GitOpsAction::CheckoutBranch { branch, .. } => format!("Switching to {branch}..."),
@@ -858,6 +892,9 @@ impl RustGraphApp {
             GitOpsAction::InspectBranchDiffOnCanvas { .. } => {
                 "Computing PR blast radius...".to_owned()
             }
+            GitOpsAction::StashAndRun(_) | GitOpsAction::ForceRun(_) => {
+                "Running Git operation...".to_owned()
+            }
         };
         self.git_ops_modal.running = true;
         self.git_ops_modal.running_label = label;
@@ -866,6 +903,26 @@ impl RustGraphApp {
 
         let tx = self.git_op_tx.clone();
         thread::spawn(move || {
+            if stash_first
+                && let Err(e) = git_stash_push(&root, "Auto-stash before checkout")
+            {
+                let res = GitOpJobResult {
+                    epoch: op_epoch,
+                    ok: false,
+                    toast: format!("Auto-stash failed: {e}"),
+                    output: e,
+                    reload_workspace: false,
+                    pr_diff: None,
+                    branch: current_branch(&root),
+                    local_branches: list_branches(&root),
+                    remote_branches: list_remote_branches(&root),
+                    remotes: list_remotes(&root),
+                    changes: working_tree_changes(&root),
+                    heatmap: load_git_heatmap(&root),
+                };
+                let _ = tx.send(res);
+                return;
+            }
             let (ok, toast, output, reload_workspace, pr_diff) = match action {
                 GitOpsAction::RefreshMetadata => (true, String::new(), String::new(), false, None),
                 GitOpsAction::CheckoutBranch { branch, is_remote } => {
@@ -996,6 +1053,9 @@ impl RustGraphApp {
                         false,
                         Some(diff),
                     )
+                }
+                GitOpsAction::StashAndRun(_) | GitOpsAction::ForceRun(_) => {
+                    (true, String::new(), String::new(), false, None)
                 }
             };
 

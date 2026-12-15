@@ -35,10 +35,12 @@ pub struct GitOpsModalState {
     pub custom_pr_branch: String,
     pub compare_base_ref: String,
 
-    // Working Tree tab
+    // Working Tree tab & dirty-tree checkout guard
     pub changes: Vec<(String, String)>,
     pub commit_message: String,
     pub stash_message: String,
+    pub pending_dirty_action: Option<GitOpsAction>,
+    pub pending_dirty_reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +62,8 @@ pub enum GitOpsAction {
     InspectBranchDiffOnCanvas {
         base_ref: String,
     },
+    StashAndRun(Box<GitOpsAction>),
+    ForceRun(Box<GitOpsAction>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -145,6 +149,58 @@ pub fn show_git_ops_modal(
                 ui.selectable_value(&mut state.tab, GitOpsTab::WorkingTree, wt_lbl);
             });
             ui.separator();
+
+            // Dirty working tree / unsaved editor buffer guard before branch or PR checkout
+            if let Some(pending) = state.pending_dirty_action.clone() {
+                Frame::new()
+                    .fill(palette.elevated_bg)
+                    .stroke(Stroke::new(1.2_f32, palette.warning))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(content_w - 18.0);
+                        ui.label(
+                            RichText::new(format!("⚠ {}", state.pending_dirty_reason))
+                                .small()
+                                .strong()
+                                .color(palette.warning),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(
+                                    RichText::new("Stash & Continue")
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                state.pending_dirty_action = None;
+                                state.pending_dirty_reason.clear();
+                                action = Some(GitOpsAction::StashAndRun(Box::new(pending.clone())));
+                            }
+                            if ui
+                                .button("Continue Anyway")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                state.pending_dirty_action = None;
+                                state.pending_dirty_reason.clear();
+                                action = Some(GitOpsAction::ForceRun(Box::new(pending)));
+                            }
+                            if ui
+                                .button("Cancel")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                state.pending_dirty_action = None;
+                                state.pending_dirty_reason.clear();
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
 
             let enabled = !state.running;
             let scroll_w = content_w - 14.0;
