@@ -2049,15 +2049,24 @@ impl RustGraphApp {
                                     });
                                     let diag_err = diag_status.get(node.rel_path.as_str()).copied();
 
-                                    let icon = if node.kind == crate::graph::NodeKind::Entry {
+                                    let is_pr_changed = self.overlays.pr_blast.active
+                                        && self.overlays.pr_blast.pr_changed_nodes.contains(&node.id);
+                                    let is_symlink = node.symlink_target.is_some();
+                                    let icon = if is_symlink {
+                                        "↪"
+                                    } else if node.kind == crate::graph::NodeKind::Entry {
                                         "★"
                                     } else if short == "mod.rs" {
                                         "◈"
                                     } else {
                                         "▪"
                                     };
-                                    let text_col = if diag_err == Some(true) {
+                                    let text_col = if is_pr_changed {
+                                        self.palette.pr_changed
+                                    } else if diag_err == Some(true) {
                                         self.palette.error
+                                    } else if is_symlink {
+                                        self.palette.symlink_color
                                     } else if node.kind == crate::graph::NodeKind::Entry {
                                         self.palette.entry_color
                                     } else if let Some((_, gc)) = git_tag {
@@ -2069,17 +2078,26 @@ impl RustGraphApp {
                                     let row_frame = Frame::new()
                                         .fill(if selected {
                                             self.palette.accent_soft
+                                        } else if is_pr_changed {
+                                            self.palette.pr_card_bg()
                                         } else {
                                             egui::Color32::TRANSPARENT
                                         })
                                         .stroke(if selected {
                                             Stroke::new(0.8_f32, self.palette.accent)
+                                        } else if is_pr_changed {
+                                            Stroke::new(0.8_f32, self.palette.pr_changed)
                                         } else {
                                             Stroke::NONE
                                         })
                                         .corner_radius(CornerRadius::same(5))
                                         .inner_margin(egui::Margin::symmetric(5, 2));
 
+                                    let symlink_tip = node
+                                        .symlink_target
+                                        .as_deref()
+                                        .map(|t| format!("\nSymlink → {t}"))
+                                        .unwrap_or_default();
                                     let resp = row_frame
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
@@ -2096,9 +2114,10 @@ impl RustGraphApp {
                                                     )
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                     .on_hover_text(format!(
-                                                        "{}  (crate::{})\n{} LOC • {} symbols • complexity {}\n{} callers • {} dependencies",
+                                                        "{}  ({}){} \n{} LOC • {} symbols • complexity {}\n{} callers • {} dependencies",
                                                         node.rel_path,
                                                         node.crate_name,
+                                                        symlink_tip,
                                                         node.loc,
                                                         node.symbols.len(),
                                                         node.complexity,
@@ -3588,6 +3607,11 @@ impl eframe::App for RustGraphApp {
                     }
                     MainTab::Code => {
                         let graph_ref = self.graph.as_deref();
+                        let pr_files = self
+                            .overlays
+                            .pr_blast
+                            .active
+                            .then_some(&self.overlays.pr_blast.summary.changed_files);
                         let act = show_code_editor(
                             ui,
                             &mut self.editor_tabs,
@@ -3595,6 +3619,7 @@ impl eframe::App for RustGraphApp {
                             &mut self.show_split_outline,
                             &mut self.editor_ui_state,
                             graph_ref,
+                            pr_files,
                             &self.cargo_result.diagnostics,
                             &mut self.settings,
                             &self.palette,

@@ -228,6 +228,7 @@ pub fn show_code_editor(
     show_split_outline: &mut bool,
     ui_state: &mut EditorUiState,
     graph: Option<&ProjectGraph>,
+    pr_changed_files: Option<&HashMap<String, crate::git::FileDiffStats>>,
     diagnostics: &[CargoDiagnostic],
     settings: &mut AppSettings,
     palette: &ThemePalette,
@@ -386,6 +387,29 @@ pub fn show_code_editor(
                     .clicked()
                 {
                     action = Some(EditorAction::CopyText(tab.rel_path.clone()));
+                }
+
+                if let Some(stats) = pr_changed_files.and_then(|m| m.get(&tab.rel_path)) {
+                    let lbl = format!("PR +{} / -{}", stats.added, stats.deleted);
+                    crate::ui::components::badge_pill(
+                        ui,
+                        &lbl,
+                        crate::theme::contrast_on(palette.pr_changed),
+                        palette.pr_changed,
+                        None,
+                    );
+                }
+                if let Some(target) = graph
+                    .and_then(|g| g.node_by_rel(&tab.rel_path))
+                    .and_then(|n| n.symlink_target.as_deref())
+                {
+                    crate::ui::components::badge_pill(
+                        ui,
+                        &format!("SYMLINK → {target}"),
+                        palette.symlink_color,
+                        palette.panel_bg,
+                        Some(palette.symlink_color),
+                    );
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
