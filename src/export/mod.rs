@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use egui::Color32;
 
-use crate::graph::{NodeKind, ProjectGraph};
+use crate::graph::{EdgeKind, NodeKind, ProjectGraph};
 use crate::theme::ThemePalette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,10 +164,27 @@ pub fn generate_svg_with_palette(
         let x2 = to_n.pos.x - min_x;
         let y2 = to_n.pos.y - min_y + card_h * 0.5;
         let cx = (x1 + x2) * 0.5;
+        let edge_col = match edge.kind {
+            EdgeKind::ModuleDecl => palette.accent,
+            EdgeKind::Import => palette.crate_color,
+            EdgeKind::Call => palette.fn_color,
+            EdgeKind::TraitImpl => palette.trait_color,
+            EdgeKind::FfiBinding => palette.var_color,
+            EdgeKind::Symlink => palette.symlink_color,
+            EdgeKind::PrDiff => palette.pr_changed,
+        };
+        let dash_attr = if matches!(
+            edge.kind,
+            EdgeKind::TraitImpl | EdgeKind::FfiBinding | EdgeKind::Symlink
+        ) {
+            " stroke-dasharray=\"6,4\""
+        } else {
+            ""
+        };
         let _ = writeln!(
             svg,
-            "  <path d=\"M {x1:.1} {y1:.1} C {cx:.1} {y1:.1}, {cx:.1} {y2:.1}, {x2:.1} {y2:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\" opacity=\"0.75\"/>",
-            hex(palette.crate_color)
+            "  <path d=\"M {x1:.1} {y1:.1} C {cx:.1} {y1:.1}, {cx:.1} {y2:.1}, {x2:.1} {y2:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{dash_attr} opacity=\"0.82\"/>",
+            hex(edge_col)
         );
     }
 
@@ -175,11 +192,15 @@ pub fn generate_svg_with_palette(
     for node in &visible_nodes {
         let x = node.pos.x - min_x;
         let y = node.pos.y - min_y;
-        let accent = match node.kind {
-            NodeKind::Entry => palette.entry_color,
-            NodeKind::Crate => palette.crate_color,
-            NodeKind::Module => palette.module_color,
-            NodeKind::File => palette.border_strong,
+        let accent = if node.symlink_target.is_some() {
+            palette.symlink_color
+        } else {
+            match node.kind {
+                NodeKind::Entry => palette.entry_color,
+                NodeKind::Crate => palette.crate_color,
+                NodeKind::Module => palette.module_color,
+                NodeKind::File => palette.border_strong,
+            }
         };
         let _ = writeln!(
             svg,
