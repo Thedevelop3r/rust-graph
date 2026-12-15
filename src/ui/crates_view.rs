@@ -569,7 +569,12 @@ pub fn show_crates_view(
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
                                 if k.manifest_path.exists() {
-                                    if ui.button("Open Cargo.toml").clicked() {
+                                    let manifest_name = k
+                                        .manifest_path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Manifest");
+                                    if ui.button(format!("Open {manifest_name}")).clicked() {
                                         action = Some(CratesAction::OpenManifestInEditor(
                                             k.manifest_path.clone(),
                                         ));
