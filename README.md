@@ -133,3 +133,13 @@ rust-graph/
 
 ## UI Mockups
 Design references and layout explorations are available in [`mock-design/`](./mock-design/README.md) (open [`mock-design/index.html`](./mock-design/index.html) in a browser to preview).
+
+---
+
+## License
+Copyright © 2026 **Bilal Amjad**. All rights reserved.
+
+- **Personal Use:** Anyone may use and modify this project for personal, educational, or non-commercial purposes.
+- **Commercial Use, Selling & Redistribution:** Selling, redistributing, or using this software commercially requires prior written permission and a commercial license from the author.
+
+See [LICENSE](./LICENSE) for full terms.

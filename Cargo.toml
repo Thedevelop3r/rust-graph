@@ -2,7 +2,9 @@
 name = "rust-graph"
 version = "0.1.0"
 edition = "2024"
-description = "Interactive visual architecture graph, code editor, and Git time-travel explorer for Rust codebases"
+authors = ["Bilal Amjad"]
+license-file = "LICENSE"
+description = "Interactive visual architecture graph, code editor, and Git time-travel explorer for Rust and multi-language codebases"
 
 [dependencies]
 eframe = "0.31"

@@ -1,0 +1,37 @@
+Rust-Graph Personal Use & Source-Available License
+
+Copyright (c) 2026 Bilal Amjad. All rights reserved.
+
+1. Permitted Personal Use
+Permission is hereby granted, free of charge, to any individual obtaining a copy
+of this software and associated documentation files (the "Software"), to use,
+copy, compile, and modify the Software strictly for personal, educational, or
+non-commercial purposes, subject to the conditions below.
+
+2. Restrictions (Selling, Redistribution, and Commercial Use)
+Without prior written permission and a separate commercial license from the
+copyright holder (Bilal Amjad), you may NOT:
+  (a) Sell, sublicense, rent, lease, or charge a fee for the Software or any
+      derivative work based on the Software.
+  (b) Redistribute, publish, host, or otherwise make copies of the Software or
+      any modified version of it (in source or binary form) available to third
+      parties.
+  (c) Use the Software, in whole or in part, for commercial purposes, including
+      within a commercial product, paid service, or organization-wide commercial
+      deployment.
+
+3. Commercial Licensing
+To request permission for redistribution or to obtain a commercial license,
+please contact the copyright holder (Bilal Amjad).
+
+4. Retention of Notices
+The above copyright notice and this license text shall be included in all copies
+or substantial portions of the Software.
+
+5. Disclaimer of Warranty and Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
