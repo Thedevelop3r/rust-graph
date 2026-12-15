@@ -1618,7 +1618,7 @@ fn show_code_city_view(
             Stroke::new(
                 if is_sel { 1.6_f32 } else { 0.6_f32 },
                 if is_sel {
-                    Color32::WHITE
+                    palette.text_primary
                 } else {
                     palette.canvas_bg
                 },
@@ -1823,7 +1823,7 @@ fn show_hotspot_quadrant_view(
             ),
         );
         if is_sel || is_hov {
-            painter.circle_stroke(pos, rad + 1.5, Stroke::new(1.8_f32, Color32::WHITE));
+            painter.circle_stroke(pos, rad + 1.5, Stroke::new(1.8_f32, palette.text_primary));
         }
 
         if click_pos.is_some_and(|p| p.distance(pos) <= rad + 2.0) {
