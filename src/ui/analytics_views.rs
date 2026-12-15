@@ -2001,7 +2001,7 @@ fn show_health_ledger_view(
                 }
             });
 
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for (idx, row) in rows.iter().take(250).enumerate() {
@@ -2016,7 +2016,8 @@ fn show_health_ledger_view(
                             churn,
                         } = *row;
                         let n = &graph.nodes[nid];
-                        let row_bg = if *selected_node == Some(nid) {
+                        let is_row_selected = *selected_node == Some(nid);
+                        let row_bg = if is_row_selected {
                             palette.accent_soft
                         } else if idx % 2 == 1 {
                             palette.panel_bg
@@ -2123,23 +2124,32 @@ fn show_health_ledger_view(
                                             ),
                                         ),
                                     );
-                                    if ui
-                                        .small_button("Code")
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        action = Some(CanvasAction::OpenInEditor {
-                                            path: n.file_path.clone(),
-                                            line: 1,
-                                        });
-                                    }
-                                    if ui
-                                        .small_button("1 Layer")
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        action =
-                                            Some(CanvasAction::IncrementalIsolateOneLayer(nid));
+                                    if is_row_selected {
+                                        if ui
+                                            .small_button("Code")
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            action = Some(CanvasAction::OpenInEditor {
+                                                path: n.file_path.clone(),
+                                                line: 1,
+                                            });
+                                        }
+                                        if ui
+                                            .small_button("1 Layer")
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            action = Some(
+                                                CanvasAction::IncrementalIsolateOneLayer(nid),
+                                            );
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Select row…")
+                                                .small()
+                                                .color(palette.text_muted),
+                                        );
                                     }
                                 });
                             });
