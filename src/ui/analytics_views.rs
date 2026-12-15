@@ -465,17 +465,27 @@ fn show_error_flow_view(
         let lower_path = n.rel_path.to_lowercase();
         let has_err_type = n.symbols.iter().any(|s| {
             let ln = s.name.to_lowercase();
-            matches!(s.kind, SymbolKind::Enum | SymbolKind::Struct)
-                && (ln.contains("error") || ln.ends_with("err"))
+            matches!(s.kind, SymbolKind::Enum | SymbolKind::Struct | SymbolKind::Trait)
+                && (ln.contains("error")
+                    || ln.ends_with("err")
+                    || ln.contains("exception")
+                    || ln.contains("fault"))
         });
         let has_err_fn = n.symbols.iter().any(|s| {
             let ln = s.name.to_lowercase();
             ln.contains("error")
                 || ln.contains("err")
+                || ln.contains("exception")
+                || ln.contains("panic")
+                || ln.contains("catch")
+                || ln.contains("throw")
                 || ln.contains("result")
                 || ln.contains("diag")
         });
-        if (has_err_type || lower_path.contains("error") || lower_path.contains("diag"))
+        if (has_err_type
+            || lower_path.contains("error")
+            || lower_path.contains("exception")
+            || lower_path.contains("diag"))
             && error_defs.len() < 22
         {
             error_defs.push(n.id);
@@ -564,21 +574,30 @@ fn show_async_topology_view(
         for s in &n.symbols {
             let ln = s.name.to_lowercase();
             let sig = s.signature.to_lowercase();
-            if sig.contains("async ") || ln.contains("async") || ln.contains("poll") {
+            if sig.contains("async ")
+                || ln.contains("async")
+                || ln.contains("poll")
+                || ln.contains("promise")
+                || ln.contains("future")
+                || ln.contains("task")
+            {
                 is_async = true;
             }
             if ln.contains("spawn")
                 || ln.contains("worker")
                 || ln.contains("thread")
+                || ln.contains("goroutine")
                 || ln.contains("watch")
             {
                 is_spawn = true;
             }
             if ln.contains("channel")
+                || ln.contains("chan")
                 || ln.contains("sender")
                 || ln.contains("receiver")
                 || ln.contains("mutex")
                 || ln.contains("rwlock")
+                || ln.contains("waitgroup")
                 || ln.contains("queue")
                 || ln.contains("job")
             {
