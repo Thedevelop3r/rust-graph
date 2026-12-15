@@ -1353,8 +1353,9 @@ fn show_flame_icicle_view(
         StrokeKind::Inside,
     );
     let title = if let Some(c) = &state.icicle_drill_crate {
+        let prefix = if graph.has_rust_cargo { "crate::" } else { "pkg::" };
         format!(
-            "← Workspace / crate::{c}  ({} files • {total_loc} LOC — click to zoom out)",
+            "← Workspace / {prefix}{c}  ({} files • {total_loc} LOC — click to zoom out)",
             root_nodes.len()
         )
     } else {
@@ -1659,10 +1660,15 @@ fn show_code_city_view(
         }
     }
 
+    let city_legend = if graph.has_rust_cargo {
+        "CODE CITY 2.5D  •  Height = LOC  •  Footprint = Symbols  •  Red = unsafe  •  Amber = Git modified"
+    } else {
+        "CODE CITY 2.5D  •  Height = LOC  •  Footprint = Symbols  •  Amber = Git modified"
+    };
     painter.text(
         Pos2::new(rect.min.x + 18.0, rect.min.y + 18.0),
         Align2::LEFT_CENTER,
-        "CODE CITY 2.5D  •  Height = LOC  •  Footprint = Symbols  •  Red = unsafe  •  Amber = Git modified",
+        city_legend,
         FontId::new(11.5, FontFamily::Proportional),
         palette.text_secondary,
     );
@@ -2228,9 +2234,11 @@ fn show_api_surface_view(
                         {
                             continue;
                         }
+                        let prefix = if graph.has_rust_cargo { "crate::" } else { "pkg::" };
+                        let unit_word = if graph.has_rust_cargo { "modules" } else { "files" };
                         egui::CollapsingHeader::new(
                             RichText::new(format!(
-                                "crate::{crate_name}  ({} modules with pub API)",
+                                "{prefix}{crate_name}  ({} {unit_word} with pub API)",
                                 node_ids.len()
                             ))
                             .strong()
