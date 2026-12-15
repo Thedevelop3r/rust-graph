@@ -1033,7 +1033,7 @@ fn show_treemap_view(
     graph: &ProjectGraph,
     selected_node: &mut Option<usize>,
     state: &mut AltViewsState,
-    pr_blast: &PrBlastState,
+    _pr_blast: &PrBlastState,
     git_heatmap: &HashMap<String, FileDiffStats>,
     palette: &ThemePalette,
 ) -> Option<CanvasAction> {

@@ -347,7 +347,6 @@ fn show_sankey_flow_view(
 // 2. PR / Diff Change-Impact Graph
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn show_pr_diff_impact_view(
     ui: &mut Ui,
     rect: Rect,
