@@ -99,18 +99,30 @@ pub fn build_project_graph(workspace: ParsedWorkspace, layout: LayoutAlgorithm) 
 
     for (from_idx, file) in workspace.files.iter().enumerate() {
         // 0. Explicit filesystem symlink edge (visible instead of silently followed)
-        if let Some(ref target_rel) = file.symlink_target
-            && let Some(to_idx) =
-                resolve_path_reference(&file.rel_path, target_rel, &rel_to_node, &filename_to_nodes)
-            && to_idx != from_idx
-            && seen_edges.insert((from_idx, to_idx, EdgeKind::Symlink))
-        {
-            edges.push(GraphEdge {
-                from: from_idx,
-                to: to_idx,
-                kind: EdgeKind::Symlink,
-                label: Some(format!("symlink → {target_rel}")),
+        if let Some(ref target_rel) = file.symlink_target {
+            let trimmed_target = target_rel.trim_end_matches('/');
+            let to_opt = resolve_path_reference(
+                &file.rel_path,
+                target_rel,
+                &rel_to_node,
+                &filename_to_nodes,
+            )
+            .or_else(|| {
+                dir_to_nodes
+                    .get(trimmed_target)
+                    .and_then(|ids| ids.first().copied())
             });
+            if let Some(to_idx) = to_opt
+                && to_idx != from_idx
+                && seen_edges.insert((from_idx, to_idx, EdgeKind::Symlink))
+            {
+                edges.push(GraphEdge {
+                    from: from_idx,
+                    to: to_idx,
+                    kind: EdgeKind::Symlink,
+                    label: Some(format!("symlink → {target_rel}")),
+                });
+            }
         }
 
         // 1. Resolve `mod foo;` declarations

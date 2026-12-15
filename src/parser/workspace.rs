@@ -172,11 +172,20 @@ pub fn parse_workspace_with_progress(
         } else {
             None
         };
-        let lang = SourceLanguage::from_path(path).or_else(|| {
-            symlink_target
-                .as_deref()
-                .and_then(|t| SourceLanguage::from_path(Path::new(t)))
-        });
+        let lang = SourceLanguage::from_path(path)
+            .or_else(|| {
+                symlink_target
+                    .as_deref()
+                    .and_then(|t| SourceLanguage::from_path(Path::new(t)))
+            })
+            .or_else(|| {
+                // Surface workspace-internal directory symlinks explicitly without recursing into them
+                if is_symlink && symlink_target.is_some() && path.is_dir() {
+                    Some(SourceLanguage::Other)
+                } else {
+                    None
+                }
+            });
         let Some(lang) = lang else {
             continue;
         };
