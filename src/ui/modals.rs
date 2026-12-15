@@ -835,6 +835,7 @@ fn settings_card(ui: &mut Ui, title: &str, palette: &ThemePalette, add_contents:
 
 pub enum DiagDrawerAction {
     JumpToFile { rel_path: String, line: usize },
+    CancelRun,
 }
 
 pub fn show_diagnostics_drawer(
@@ -853,7 +854,17 @@ pub fn show_diagnostics_drawer(
         ui.label(RichText::new("Cargo Diagnostics").strong());
         if running {
             ui.spinner();
-            ui.label(RichText::new("Running...").color(palette.accent));
+            ui.label(
+                RichText::new(format!("Running... ({err_count} err, {warn_count} warn)"))
+                    .color(palette.accent),
+            );
+            if ui
+                .small_button(RichText::new("Cancel ×").color(palette.error))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = Some(DiagDrawerAction::CancelRun);
+            }
         } else {
             ui.label(RichText::new(format!("{err_count} errors")).color(palette.error));
             ui.label(RichText::new(format!("{warn_count} warnings")).color(palette.warning));

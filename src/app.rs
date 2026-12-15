@@ -2,14 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Align, CornerRadius, Frame, Key, Layout, RichText, Stroke, Ui};
 
-use crate::cargo_diag::{CargoRunKind, CargoRunResult, run_cargo_diagnostics};
+use crate::cargo_diag::{
+    CargoRunKind, CargoRunResult, CargoStreamEvent, run_cargo_diagnostics_streaming,
+};
 use crate::config::{AppSettings, LayoutAlgorithm, RecentProject, WorkspaceState};
 use crate::export::{ExportOptions, export_diagram_to_file_with_palette};
 use crate::git::{
@@ -226,6 +228,7 @@ pub struct RustGraphApp {
     show_diag_drawer: bool,
     show_diag_raw: bool,
     cargo_running: bool,
+    cargo_cancel: Option<Arc<AtomicBool>>,
     cargo_result: CargoRunResult,
 
     // Background workers & watcher (monotonic epochs drop stale results across workspace switches)
@@ -234,8 +237,8 @@ pub struct RustGraphApp {
     git_op_epoch: u64,
     parse_tx: Sender<(u64, Result<ParseJobResult, String>)>,
     parse_rx: Receiver<(u64, Result<ParseJobResult, String>)>,
-    cargo_tx: Sender<(u64, CargoRunResult)>,
-    cargo_rx: Receiver<(u64, CargoRunResult)>,
+    cargo_tx: Sender<(u64, CargoStreamEvent)>,
+    cargo_rx: Receiver<(u64, CargoStreamEvent)>,
     git_op_tx: Sender<GitOpJobResult>,
     git_op_rx: Receiver<GitOpJobResult>,
     git_view_tx: Sender<GitViewJobResult>,
@@ -320,6 +323,7 @@ impl RustGraphApp {
             show_diag_drawer: false,
             show_diag_raw: false,
             cargo_running: false,
+            cargo_cancel: None,
             cargo_result: CargoRunResult::default(),
             workspace_epoch: 0,
             cargo_epoch: 0,
@@ -425,6 +429,9 @@ impl RustGraphApp {
         self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
         let parse_epoch = self.workspace_epoch;
         if switching_workspace {
+            if let Some(cancel) = self.cargo_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
             self.cargo_epoch = self.cargo_epoch.wrapping_add(1);
             self.cargo_running = false;
             self.git_op_epoch = self.git_op_epoch.wrapping_add(1);
@@ -599,27 +606,42 @@ impl RustGraphApp {
             }
         }
 
-        while let Ok((epoch, res)) = self.cargo_rx.try_recv() {
+        while let Ok((epoch, ev)) = self.cargo_rx.try_recv() {
             if epoch != self.cargo_epoch {
                 continue;
             }
-            self.cargo_running = false;
-            let errs = res
-                .diagnostics
-                .iter()
-                .filter(|d| d.level == crate::cargo_diag::DiagLevel::Error)
-                .count();
-            let warns = res
-                .diagnostics
-                .iter()
-                .filter(|d| d.level == crate::cargo_diag::DiagLevel::Warning)
-                .count();
-            self.show_toast(format!(
-                "{} finished: {} errors, {} warnings",
-                res.command_label, errs, warns
-            ));
-            self.cargo_result = res;
-            self.show_diag_drawer = true;
+            match ev {
+                CargoStreamEvent::Diagnostic(diag) => {
+                    if !diag.rendered.is_empty() {
+                        if !self.cargo_result.raw_output.is_empty() {
+                            self.cargo_result.raw_output.push('\n');
+                        }
+                        self.cargo_result.raw_output.push_str(&diag.rendered);
+                    }
+                    self.cargo_result.diagnostics.push(diag);
+                    self.cargo_result.rebuild_index();
+                }
+                CargoStreamEvent::Finished(res) => {
+                    self.cargo_running = false;
+                    self.cargo_cancel = None;
+                    let errs = res
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.level == crate::cargo_diag::DiagLevel::Error)
+                        .count();
+                    let warns = res
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.level == crate::cargo_diag::DiagLevel::Warning)
+                        .count();
+                    self.show_toast(format!(
+                        "{} finished: {} errors, {} warnings",
+                        res.command_label, errs, warns
+                    ));
+                    self.cargo_result = res;
+                    self.show_diag_drawer = true;
+                }
+            }
             ctx.request_repaint();
         }
 
@@ -964,12 +986,16 @@ impl RustGraphApp {
         }
         self.cargo_running = true;
         self.show_diag_drawer = true;
+        self.cargo_result = CargoRunResult::default();
         self.cargo_epoch = self.cargo_epoch.wrapping_add(1);
         let epoch = self.cargo_epoch;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cargo_cancel = Some(cancel.clone());
         let tx = self.cargo_tx.clone();
         thread::spawn(move || {
-            let res = run_cargo_diagnostics(&root, kind, package.as_deref());
-            let _ = tx.send((epoch, res));
+            run_cargo_diagnostics_streaming(&root, kind, package.as_deref(), cancel, |ev| {
+                let _ = tx.send((epoch, ev));
+            });
         });
     }
 
@@ -3290,23 +3316,34 @@ impl eframe::App for RustGraphApp {
         // Optional bottom Cargo Diagnostics drawer
         if self.show_diag_drawer && !self.show_hub {
             let mut jump_req = None;
+            let mut cancel_req = false;
             egui::TopBottomPanel::bottom("cargo_diag_drawer")
                 .resizable(true)
                 .default_height(175.0)
                 .show(ctx, |ui| {
-                    if let Some(DiagDrawerAction::JumpToFile { rel_path, line }) =
-                        show_diagnostics_drawer(
-                            ui,
-                            &self.cargo_result.diagnostics,
-                            &self.cargo_result.raw_output,
-                            self.cargo_running,
-                            &mut self.show_diag_raw,
-                            &self.palette,
-                        )
-                    {
-                        jump_req = Some((rel_path, line));
+                    match show_diagnostics_drawer(
+                        ui,
+                        &self.cargo_result.diagnostics,
+                        &self.cargo_result.raw_output,
+                        self.cargo_running,
+                        &mut self.show_diag_raw,
+                        &self.palette,
+                    ) {
+                        Some(DiagDrawerAction::JumpToFile { rel_path, line }) => {
+                            jump_req = Some((rel_path, line));
+                        }
+                        Some(DiagDrawerAction::CancelRun) => {
+                            cancel_req = true;
+                        }
+                        None => {}
                     }
                 });
+            if cancel_req {
+                if let Some(cancel) = self.cargo_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                self.show_toast("Cancelling Cargo run...".to_owned());
+            }
             if let Some((rel, line)) = jump_req
                 && let Some(root) = self.graph.as_ref().map(|g| g.root.clone())
             {
