@@ -926,9 +926,10 @@ pub fn fetch_and_checkout_pr(
         .map(ToOwned::to_owned)
         .unwrap_or(default_branch_name);
 
-    let refspec = format!("+{remote_ref}:refs/heads/{local_branch}");
-    let fetch_out = git_cmd_result(root, &["fetch", &source, &refspec])?;
-    let co_out = git_cmd_result(root, &["checkout", &local_branch])?;
+    // Fetch into FETCH_HEAD first and then reset/create local branch via `checkout -B`
+    // so force-pushed PR heads succeed even when `local_branch` is currently checked out.
+    let fetch_out = git_cmd_result(root, &["fetch", &source, &remote_ref])?;
+    let co_out = git_cmd_result(root, &["checkout", "-B", &local_branch, "FETCH_HEAD"])?;
     let base_ref = detect_base_ref(root, prev_branch.as_deref(), &local_branch);
     let mut pr_diff =
         compute_pr_diff_against_base(root, &base_ref, &local_branch, pr_label, is_fork);
