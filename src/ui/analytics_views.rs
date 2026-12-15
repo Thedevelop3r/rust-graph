@@ -2112,14 +2112,18 @@ fn show_health_ledger_view(
                                     ui.add_sized(
                                         Vec2::new(62.0, 18.0),
                                         egui::Label::new(
-                                            RichText::new(uns.to_string())
-                                                .monospace()
-                                                .size(11.5)
-                                                .color(if uns > 0 {
-                                                    palette.error
-                                                } else {
-                                                    palette.text_muted
-                                                }),
+                                            RichText::new(if n.language == SourceLanguage::Rust {
+                                                uns.to_string()
+                                            } else {
+                                                "—".to_owned()
+                                            })
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(if uns > 0 {
+                                                palette.error
+                                            } else {
+                                                palette.text_muted
+                                            }),
                                         ),
                                     );
                                     ui.add_sized(
