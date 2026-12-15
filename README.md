@@ -10,16 +10,16 @@ Open any single-language or hybrid repository to generate interactive architectu
 
 | | |
 | :---: | :---: |
-| ![Screenshot 19](./screenshots/s1.png) | ![Screenshot 20](./screenshots/s2.png) |
-| ![Screenshot 1](./screenshots/s1.png) | ![Screenshot 2](./screenshots/s2.png) |
-| ![Screenshot 3](./screenshots/s3.png) | ![Screenshot 4](./screenshots/s6.png) |
-| ![Screenshot 5](./screenshots/s4.png) | ![Screenshot 6](./screenshots/s7.png) |
-| ![Screenshot 7](./screenshots/s5.png) | ![Screenshot 6](./screenshots/s8.png) | 
-| ![Screenshot 7](./screenshots/s9.png) | ![Screenshot 6](./screenshots/s10.png)| 
-| ![Screenshot 7](./screenshots/s11.png) | ![Screenshot 6](./screenshots/s12.png)| 
-| ![Screenshot 7](./screenshots/s13.png) | ![Screenshot 6](./screenshots/s14.png)| 
-| ![Screenshot 7](./screenshots/s15.png) | ![Screenshot 6](./screenshots/s16.png)| 
-| ![Screenshot 7](./screenshots/s17.png) | ![Screenshot 6](./screenshots/s18.png)| 
+| ![Screenshot 19](./screenshots/s19.png) | ![Screenshot 20](./screenshots/s20.png) |
+| ![Screenshot 1](./screenshots/s1.png)   | ![Screenshot 2](./screenshots/s2.png)   |
+| ![Screenshot 3](./screenshots/s3.png)   | ![Screenshot 4](./screenshots/s6.png)   |
+| ![Screenshot 5](./screenshots/s4.png)   | ![Screenshot 6](./screenshots/s7.png)   |
+| ![Screenshot 7](./screenshots/s5.png)   | ![Screenshot 8](./screenshots/s8.png)   | 
+| ![Screenshot 9](./screenshots/s9.png)   | ![Screenshot 10](./screenshots/s10.png) | 
+| ![Screenshot 11](./screenshots/s11.png) | ![Screenshot 12](./screenshots/s12.png) | 
+| ![Screenshot 13](./screenshots/s13.png) | ![Screenshot 14](./screenshots/s14.png) | 
+| ![Screenshot 15](./screenshots/s15.png) | ![Screenshot 16](./screenshots/s16.png) | 
+| ![Screenshot 17](./screenshots/s17.png) | ![Screenshot 18](./screenshots/s18.png) | 
 
 ---
 
